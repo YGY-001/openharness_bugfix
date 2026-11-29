@@ -2,9 +2,9 @@ from datetime import datetime
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException, BackgroundTasks,Query,Depends
 from app.schemas import (
-    BugSubmitRequest, BugSubmitAccepted, BugTaskResponse, ResumeRequest, BugTaskListResponse,
+    BugSubmitRequest, BugSubmitAccepted , ResumeRequest, BugTaskListResponse,
     UserRegisterRequest, UserRegisterResponse, UserLoginRequest, UserLoginResponse, SessionListResponse,
-    TaskStatsResponse
+    TaskStatsResponse,BugTaskDetailResponse
 )
 from app.auth_security import hash_password, verify_password, create_access_token
 from app.task_store import TaskStore
@@ -118,7 +118,7 @@ async def submit_bug(
         message=f"Task submitted. Poll GET /api/bug/task/{task_id} for results.",
     )
 
-@app.get("/api/bug/task/{task_id}", response_model=BugTaskResponse)
+@app.get("/api/bug/task/{task_id}", response_model=BugTaskDetailResponse)
 async def get_bug_task(task_id: str,username: str = Depends(get_current_user), ):
     task = task_store.get(task_id)
     if task is None or task.get("username") != username:

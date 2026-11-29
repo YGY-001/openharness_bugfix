@@ -1,5 +1,5 @@
 from pydantic import BaseModel,Field
-from typing import Any
+from typing import Any, Literal
 
 
 #会话恢复
@@ -14,6 +14,7 @@ class BugSubmitRequest(BaseModel):
     file_path: str | None = None
     severity: str = "MEDIUM"
     test_case: str | None = None
+    mode: Literal["analyze", "fix"] = "fix"
 
 # bug请求返回
 class BugSubmitAccepted(BaseModel):
@@ -27,6 +28,9 @@ class BugTaskResponse(BaseModel):
     task_id: str
     session_id: str
     status: str
+    language: str | None = None
+    severity: str | None = None
+    description: str | None = None
     progress: float = 0.0
     plan_title: str | None = None
     plan: list[str] = Field(default_factory=list)
@@ -48,6 +52,11 @@ class BugTaskResponse(BaseModel):
     data_request_id: str | None = None
     data_question: str | None = None
 
+#前端展示返回
+class BugTaskDetailResponse(BugTaskResponse):
+    code: str | None = None
+    file_path: str | None = None
+    test_case: str | None = None
 
 # bug task列表返回
 class BugTaskListResponse(BaseModel):

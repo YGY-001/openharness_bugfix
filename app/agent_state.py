@@ -1,6 +1,5 @@
 import operator
-from typing import Annotated, Any, TypedDict
-
+from typing import Annotated, Any, Literal, TypedDict
 
 class BugFixState(TypedDict):
     # 输入
@@ -9,6 +8,7 @@ class BugFixState(TypedDict):
     description: str | None
     test_case: str | None
     username: str | None
+    mode: Literal["analyze", "fix"]
 
     # 计划
     plan: list[str]
@@ -41,7 +41,8 @@ def create_initial_state(
     language: str = "java",
     test_case: str | None = None,
     description: str | None = None,
-    username: str | None = None
+    username: str | None = None,
+    mode: Literal["analyze", "fix"] = "fix",
 ) -> BugFixState:
     return {
         "username":username,
@@ -65,4 +66,5 @@ def create_initial_state(
         "error": None,
         "done": False,
         "last_node": None,
+        "mode":mode,
     }

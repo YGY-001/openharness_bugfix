@@ -12,13 +12,26 @@ async function request(method, path, body = null) {
     headers.Authorization = `Bearer ${token}`
   }
 
-  const response = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers,
-    ...(body !== null ? { body: JSON.stringify(body) } : {}),
-  })
+  let response
 
-  const data = await response.json().catch(() => null)
+    try {
+      response = await fetch(`${BASE_URL}${path}`, {
+        method,
+        headers,
+        ...(body !== null ? { body: JSON.stringify(body) } : {}),
+      })
+    } catch {
+      throw new Error(
+        "连接后端失败。请确认 FastAPI 已启动，并检查 Vite 的 /api 代理配置。",
+      )
+    }
+
+    const data = await response.json().catch(() => null)
+
+    if (response.status === 401 && path !== "/login") {
+      logout()
+      window.dispatchEvent(new Event("bugfix:auth-expired"))
+    }
 
   if (!response.ok) {
     throw new Error(data?.detail || `HTTP ${response.status}`)
@@ -64,7 +77,9 @@ export function getTask(taskId) {
 export function getStats() {
   return request("GET", "/stats")
 }
-
+export function getHealth() {
+  return request("GET", "/health")
+}
 export function getSessions(limit = 20) {
   const params = new URLSearchParams({ limit: String(limit) })
   return request("GET", `/session/list?${params}`)

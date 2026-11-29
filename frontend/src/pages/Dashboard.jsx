@@ -1,20 +1,18 @@
 import { useEffect, useState } from "react"
-import { getStats, getTasks, submitBug } from "../api"
+import { getHealth, getStats, getTasks, submitBug } from "../api"
 import CodeForm from "../components/CodeForm"
-import TaskDetail from "./TaskDetail"
 import SessionPanel from "../components/SessionPanel"
 import TaskHistory from "../components/TaskHistory"
 import StatsCards from "../components/StatsCards"
-
-const statusLabels = {
-  pending: "待处理",
-  running: "执行中",
-  completed: "已完成",
-  failed: "失败",
-  no_bugs_found: "未发现问题",
-}
+import { useNavigate } from "react-router-dom"
 
 export default function Dashboard({ username, onLogout }) {
+    const navigate = useNavigate()
+
+    function openTask(taskId) {
+      navigate(`/task/${encodeURIComponent(taskId)}`)
+    }
+
   const [stats, setStats] = useState(null)
   const [tasks, setTasks] = useState([])
   const [taskStatus, setTaskStatus] = useState("")
@@ -24,9 +22,30 @@ export default function Dashboard({ username, onLogout }) {
   const [submitting, setSubmitting] = useState(false)
   const [submitMessage, setSubmitMessage] = useState("")
   const [submitError, setSubmitError] = useState("")
-  const [selectedTaskId, setSelectedTaskId] = useState(null)
+  const [healthStatus, setHealthStatus] = useState("checking")
+  useEffect(() => {
+      let active = true
 
+      async function checkHealth() {
+        try {
+          const data = await getHealth()
 
+          if (active) {
+            setHealthStatus(data.status === "ok" ? "online" : "offline")
+          }
+        } catch {
+          if (active) {
+            setHealthStatus("offline")
+          }
+        }
+      }
+
+      checkHealth()
+
+      return () => {
+        active = false
+      }
+  }, [])
   async function handleSubmitBug(bug) {
     setSubmitting(true)
     setSubmitError("")
@@ -82,16 +101,7 @@ export default function Dashboard({ username, onLogout }) {
     }, [refreshKey, taskStatus])
 
 
-  if (selectedTaskId) {
-      return (
-        <TaskDetail
-          taskId={selectedTaskId}
-          username={username}
-          onBack={() => setSelectedTaskId(null)}
-          onLogout={onLogout}
-        />
-      )
-    }
+
   return (
     <main className="dashboard-shell">
       <header className="app-header">
@@ -106,8 +116,11 @@ export default function Dashboard({ username, onLogout }) {
         </div>
       </header>
 
-      <StatsCards stats={stats} loading={loading} />
-
+        <StatsCards
+          stats={stats}
+          loading={loading}
+          healthStatus={healthStatus}
+        />
       <section className="task-panel">
         <h2>提交 Bug</h2>
 
@@ -131,11 +144,11 @@ export default function Dashboard({ username, onLogout }) {
           error={error}
           selectedStatus={taskStatus}
           onStatusChange={setTaskStatus}
-          onOpenTask={setSelectedTaskId}
+          onOpenTask={openTask}
       />
       <SessionPanel
           refreshKey={refreshKey}
-          onOpenTask={setSelectedTaskId}
+          onOpenTask={openTask}
       />
     </main>
   )

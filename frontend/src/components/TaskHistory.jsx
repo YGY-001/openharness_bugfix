@@ -56,6 +56,18 @@ export default function TaskHistory({
                   <strong>{task.task_id}</strong>
                   <span>{statusLabels[task.status] || task.status}</span>
                 </div>
+                <div className="task-meta">
+                  <span>语言：{task.language || "未知"}</span>
+                  {task.severity && (
+                    <span>严重程度：{task.severity}</span>
+                  )}
+                </div>
+
+                {task.description && (
+                  <p className="task-description">
+                    描述：{task.description}
+                  </p>
+                )}
 
                 <div className="task-progress">
                   <progress value={task.progress || 0} max="1" />

@@ -472,3 +472,127 @@
   background: #0b1120;
   font: inherit;
 }
+.agent-field {
+  margin: 12px 0;
+}
+
+.agent-field strong {
+  display: block;
+  margin-bottom: 6px;
+  color: #9ca3af;
+}
+
+.agent-field p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.agent-result-list {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-result-item {
+  padding: 12px;
+  border: 1px solid #263248;
+  border-radius: 8px;
+  background: #0b1120;
+  overflow-wrap: anywhere;
+}
+
+.agent-result-item p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+}
+.source-code {
+  max-height: 400px;
+  overflow: auto;
+}
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  color: #9ca3af;
+  font-size: 0.875rem;
+}
+
+.task-description {
+  margin: 0;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-input-field {
+  margin-top: 14px;
+}
+
+.task-input-field strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #9ca3af;
+}
+/* 连续的任务面板之间留出空隙 */
+.task-panel + .task-panel {
+  margin-top: 20px;
+}
+
+@media (max-width: 700px) {
+  .dashboard-shell {
+    padding: 16px;
+  }
+
+  .app-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin: 20px auto;
+  }
+
+  .stat-card {
+    padding: 14px;
+  }
+
+  .stat-card strong {
+    font-size: 22px;
+  }
+
+  .task-panel {
+    padding: 18px;
+  }
+
+  .task-row {
+    padding: 12px;
+  }
+
+  .task-progress {
+    flex-wrap: wrap;
+  }
+
+  .task-progress progress {
+    width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .task-main {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .task-meta {
+    flex-direction: column;
+    gap: 4px;
+  }
+}
