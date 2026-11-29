@@ -1,7 +1,4 @@
-# OpenHarness Bugfix Agent
-
-一个受 [openharness-bugfix-agent](https://github.com/shilv520/openharness-bugfix-agent) 启发的学习实现项目。项目使用 FastAPI、LangGraph 和 React 构建多 Agent 代码审查与 Bug 修复流程。
-
+ 
 ## 功能
 
 - 用户注册、登录和 JWT 身份认证
@@ -35,9 +32,7 @@ flowchart LR
     Background --> Store["Redis 或内存任务存储"]
     Background --> Checkpoint["Redis 或本地检查点文件"]
     Browser -->|"轮询任务进度"| API
-```
-
-任务提交接口会快速返回 `task_id`，实际的 Agent 工作由 FastAPI 后台任务执行。前端随后读取任务详情接口，刷新进度和结果。
+``` 
 
 ## 项目结构
 
@@ -67,7 +62,7 @@ frontend/
 - Python 3.10 或更高版本
 - Node.js 和 npm
 - Redis 可选
-- 可调用的 DeepSeek API Key
+ 
 
 ## 后端启动
 
@@ -87,9 +82,7 @@ Copy-Item .env.example .env
 
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
-
-把生成的值复制到 `.env` 的 `JWT_SECRET` 中。不要把真实的 `.env` 或 API Key 提交到 GitHub。
+``` 
 
 启动后端：
 
@@ -108,9 +101,7 @@ cd frontend
 npm install
 npm run dev
 ```
-
-打开 Vite 启动后显示的本地地址，通常是 <http://localhost:5173>。开发服务器会通过 `vite.config.js` 把 `/api` 请求代理到 `http://127.0.0.1:8000`。
-
+ 
 ## Redis 说明
 
 默认连接 `localhost:6379`。Redis 可用时，用户和任务数据保存在 Redis 中；不可用时，用户和任务会回退到进程内存，因此重启后端后这些内存数据会丢失。任务检查点会回退到 `data/task_persistence` 下的本地文件。
@@ -128,8 +119,7 @@ npm run dev
 | `GET` | `/api/stats` | 查询当前用户的任务统计 |
 | `GET` | `/api/session/list` | 查询会话及是否可恢复 |
 | `POST` | `/api/session/resume` | 从检查点恢复会话 |
-
-除健康检查、注册和登录外，其余接口需要在请求中携带登录后取得的 Bearer Token。
+ 
 
 ## 配置变量
 
