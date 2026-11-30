@@ -6,6 +6,20 @@ from typing import Any, Literal
 class ResumeRequest(BaseModel):
     session_id: str
 
+#审批请求
+class HITLApproveRequest(BaseModel):
+    approval_id: str = Field(min_length=1)
+    decision: Literal["approved", "rejected", "modified"]
+    comment: str = Field(default="", max_length=2000)
+    modifications: dict[str, Any] = Field(default_factory=dict)
+    task_id: str = Field(min_length=1)
+#补充信息请求
+class HITLDataRequest(BaseModel):
+    request_id: str = Field(min_length=1)
+    answer: str = Field(min_length=1, max_length=10000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    task_id: str = Field(min_length=1)
+
 # bug请求接受
 class BugSubmitRequest(BaseModel):
     code: str
@@ -14,7 +28,7 @@ class BugSubmitRequest(BaseModel):
     file_path: str | None = None
     severity: str = "MEDIUM"
     test_case: str | None = None
-    mode: Literal["analyze", "fix"] = "fix"
+    mode: Literal["analyze", "fix","auto"] = "auto"
 
 # bug请求返回
 class BugSubmitAccepted(BaseModel):
@@ -51,7 +65,7 @@ class BugTaskResponse(BaseModel):
     approval_id: str | None = None
     data_request_id: str | None = None
     data_question: str | None = None
-
+    mode: Literal["auto", "analyze", "fix"] = "auto"
 #前端展示返回
 class BugTaskDetailResponse(BugTaskResponse):
     code: str | None = None

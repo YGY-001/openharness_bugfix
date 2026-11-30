@@ -61,6 +61,21 @@ def _build_plan(code: str, selected: set[str]) -> list[str]:
 
     return plan
 
+def _build_plan_for_mode(
+    code: str,
+    mode: str,
+) -> list[str] | None:
+    if mode == "analyze":
+        # _complete_agent_dependencies 会自动补上 Reviewer
+        selected = {"analyze"}
+    elif mode == "fix":
+        selected = set(AGENT_TRIGGERS)
+    else:
+        # auto 模式继续走原有的关键词和大模型规划
+        return None
+
+    selected = _complete_agent_dependencies(selected)
+    return _build_plan(code, selected)
 # 无大模型的规划
 def generate_initial_plan(
     code: str,
@@ -129,7 +144,13 @@ async def generate_plan_with_fallback(
     code: str,
     language: str,
     description: str | None,
+    mode:str = "auto"
 ) -> list[str]:
+    mode_plan = _build_plan_for_mode(code, mode)
+
+    if mode_plan is not None:
+        logger.info("Planner created a plan for mode=%s.", mode)
+        return mode_plan
     selected = _select_agents_by_keywords(description)
     # 命中关键词时直接规划，不额外请求模型。
     if selected is not None:
@@ -153,7 +174,12 @@ async def generate_plan_with_fallback(
 
 # 重规划时不调用大模型规划，避免额外请求模型，LLM出错回退到四步计划
 def generate_replan(state: BugFixState) -> list[str]:
+    mode = state.get("mode", "auto")
     error = state.get("error") or ""
+    code = state.get("code", "")
+
+    if mode == "analyze":
+        return _build_plan_for_mode(code, "analyze") or []
 
     if "test_failed" in error:
         return [
@@ -168,7 +194,8 @@ def generate_replan(state: BugFixState) -> list[str]:
             "step_2_generate_new_patch: 生成新的补丁",
             "step_3_validate: 验证新补丁",
         ]
-
+    if mode == "fix":
+        return _build_plan_for_mode(code, "fix") or []
     return generate_initial_plan(
         code=state.get("code", ""),
         language=state.get("language", "java"),
@@ -191,6 +218,7 @@ async def planner_node(state: BugFixState) -> dict[str, Any]:
             code=state["code"],
             language=state["language"],
             description=state.get("description"),
+            mode=state.get("mode","auto")
         )
 
     logger.info("Planner generated plan: %s", plan)

@@ -5,7 +5,11 @@ const statusLabels = {
   failed: "失败",
   no_bugs_found: "未发现问题",
 }
-
+const modeLabels = {
+  auto: "自动规划",
+  analyze: "Bug 分析",
+  fix: "完整修复",
+}
 export default function TaskHistory({
   tasks,
   loading,
@@ -58,6 +62,7 @@ export default function TaskHistory({
                 </div>
                 <div className="task-meta">
                   <span>语言：{task.language || "未知"}</span>
+                  <span>模式：{modeLabels[task.mode] || "自动规划"}</span>
                   {task.severity && (
                     <span>严重程度：{task.severity}</span>
                   )}

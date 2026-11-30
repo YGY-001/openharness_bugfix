@@ -4,6 +4,7 @@ from graph.plan_execute import run_planner_graph, run_bugfix_graph
 from datetime import datetime
 from app.task_persistence import TaskPersistence
 from typing import Any
+from app.human_in_the_loop import HITLEvent
 
 logger = logging.getLogger(__name__)
 task_persistence = TaskPersistence()
@@ -137,6 +138,58 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
             except Exception:
                 logger.exception("Could not update progress for task %s", task_id)
 
+        async def publish_hitl_event(event: HITLEvent) -> None:
+            updates: dict[str, Any] = {}
+
+            # Agent 暂停并提出一个请求。
+            if event.event_type == "interrupt":
+                if event.data_request is not None:
+                    request = event.data_request
+                    updates = {
+                        "approval_required": False,
+                        "approval_id": None,
+                        "data_request_id": request.request_id,
+                        "data_question": request.question,
+                    }
+
+                elif event.request is not None:
+                    request = event.request
+                    updates = {
+                        "approval_required": True,
+                        "approval_id": request.request_id,
+                        "data_request_id": None,
+                        "data_question": None,
+                    }
+
+            # 用户已回答，或数据请求超时。
+            elif (
+                event.data_request is not None
+                and event.event_type in {"resume", "timeout"}
+            ):
+                updates = {
+                    "data_request_id": None,
+                    "data_question": None,
+                }
+                if (
+                        event.event_type == "resume"
+                        and event.data_response is not None
+                ):
+                    updates["description"] = event.data_response.answer
+
+            # 用户已审批、拒绝，或审批超时。
+            elif (
+                event.request is not None
+                and event.event_type
+                in {"approved", "rejected", "modified", "timeout"}
+            ):
+                updates = {
+                    "approval_required": False,
+                    "approval_id": None,
+                }
+
+            if updates:
+                task_store.update(task_id, updates)
+
         final_state = await run_bugfix_graph(
             code=task["code"],
             language=task["language"],
@@ -147,6 +200,8 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
             resume_state=resume_state,
             on_state=report_progress,
             username=task.get("username"),
+            mode=task.get("mode", "auto"),
+            on_hitl_event=publish_hitl_event,
         )
         analysis_result = final_state.get("analysis_result") or {}
         step_results = final_state.get("step_results", [])

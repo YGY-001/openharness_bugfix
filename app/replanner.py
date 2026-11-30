@@ -45,7 +45,11 @@ async def replanner_node(state: BugFixState) -> dict[str, Any]:
             "done": True,
             "error": None,
         }
-
+    if state.get("mode", "auto") == "analyze":
+        return {
+            "done": True,
+            "error": state.get("error"),
+        }
     if test_passed is True:
         return {
             "done": True,

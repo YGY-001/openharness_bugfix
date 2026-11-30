@@ -5,11 +5,11 @@ from app.executor import executor_node
 from app.planner import planner_node
 from app.replanner import replanner_node, should_replan
 from app.task_persistence import TaskPersistence
-from typing import Any
 from collections.abc import Awaitable, Callable
+from app.human_in_the_loop import HITLEventCallback
 
 StateProgressCallback = Callable[[BugFixState], Awaitable[None]]
-
+from typing import Any, Literal
 def resume_entry(state: BugFixState) -> str:
     last_node = state.get("last_node")
 
@@ -61,8 +61,12 @@ async def planner_checkpoint_node(
 
 async def executor_checkpoint_node(
     state: BugFixState,
+    on_hitl_event: HITLEventCallback | None = None,
 ) -> dict[str, Any]:
-    updates = await executor_node(state)
+    updates = await executor_node(
+        state,
+        on_hitl_event=on_hitl_event,
+    )
     return {**updates, "last_node": "executor"}
 
 
@@ -72,12 +76,22 @@ async def replanner_checkpoint_node(
     updates = await replanner_node(state)
     return {**updates, "last_node": "replanner"}
 
-def build_bugfix_graph():
-    """完整的 Planner → Executor → Replanner 控制流程。"""
+def build_bugfix_graph(
+    on_hitl_event: HITLEventCallback | None = None,
+):
+    """构建 Planner → Executor → Replanner 流程。"""
+
     builder = StateGraph(BugFixState)
 
     builder.add_node("planner", planner_checkpoint_node)
-    builder.add_node("executor", executor_checkpoint_node)
+
+    async def executor_with_hitl(state: BugFixState) -> dict[str, Any]:
+        return await executor_checkpoint_node(
+            state,
+            on_hitl_event=on_hitl_event,
+        )
+
+    builder.add_node("executor", executor_with_hitl)
     builder.add_node("replanner", replanner_checkpoint_node)
 
     builder.add_conditional_edges(
@@ -141,8 +155,10 @@ async def run_bugfix_graph(
     resume_state: BugFixState | None = None,
     on_state: StateProgressCallback | None = None,
     username:str | None = None,
+    mode: Literal["analyze", "fix","auto"] = "auto",
+    on_hitl_event: HITLEventCallback | None = None,
 ) -> BugFixState:
-    graph = build_bugfix_graph()
+    graph = build_bugfix_graph(on_hitl_event=on_hitl_event)
 
     if resume_state is not None:
         initial_state = resume_state
@@ -153,6 +169,7 @@ async def run_bugfix_graph(
             test_case=test_case,
             description=description,
             username=username,
+            mode=mode,
         )
     final_state = initial_state
 

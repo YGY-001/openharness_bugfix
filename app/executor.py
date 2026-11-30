@@ -7,7 +7,7 @@ from app.agents.analyzer import analyzer_handler
 from app.agents.fixer import fixer_handler
 from app.agents.validator import validator_handler
 from app.agents.preprocessor import preprocess_handler
-
+from app.human_in_the_loop import HITLEventCallback, hitl_manager
 logger = logging.getLogger(__name__)
 
 StepHandler = Callable[[BugFixState], Awaitable[dict[str, Any]]]
@@ -38,7 +38,9 @@ def parse_step_type(plan_step: str) -> str:
     return "unknown"
 
 
-async def executor_node(state: BugFixState) -> dict[str, Any]:
+async def executor_node(state: BugFixState,
+                        on_hitl_event: HITLEventCallback | None = None,
+                        ) -> dict[str, Any]:
     plan = state.get("plan", [])
     current_step = state.get("current_step", 0)
 
@@ -55,8 +57,14 @@ async def executor_node(state: BugFixState) -> dict[str, Any]:
         current_plan,
     )
 
-    handler = STEP_HANDLERS.get(step_type)
+    if hitl_manager.should_interrupt_node(step_type):
+        logger.info(
+            "HITL configured before node: %s",
+            step_type,
+        )
 
+    handler = STEP_HANDLERS.get(step_type)
+    additional_description: str | None = None
     if handler is None:
         result = {
             "status": "not_implemented",
@@ -64,7 +72,91 @@ async def executor_node(state: BugFixState) -> dict[str, Any]:
         }
     else:
         try:
-            result = await handler(state)
+            handler_state = state
+
+            if step_type == "analyze" and not state.get("description"):
+                if on_hitl_event is None:
+                    raise RuntimeError(
+                        "A HITL event callback is required for data requests."
+                    )
+
+                async for event in hitl_manager.data_interrupt(
+                        tool_name="request_missing_info",
+                        question="请补充这个 Bug 的期望行为或复现条件。",
+                        expected_format="free_text",
+                        context={
+                            "step_type": step_type,
+                            "current_step": current_step,
+                        },
+                ):
+                    await on_hitl_event(event)
+
+                    if (
+                            event.event_type == "resume"
+                            and event.data_response is not None
+                    ):
+                        additional_description = (
+                            event.data_response.answer.strip()
+                        )
+
+                if not additional_description:
+                    raise RuntimeError(
+                        "No user information was received for analysis."
+                    )
+
+                handler_state = {
+                    **state,
+                    "description": additional_description,
+                }
+            should_gate = hitl_manager.should_interrupt_node(step_type)
+
+            logger.warning(
+                "HITL_GATE_CHECK step=%s enabled=%s callback=%s configured=%s",
+                step_type,
+                should_gate,
+                on_hitl_event is not None,
+                hitl_manager.get_interrupt_before_nodes(),
+            )
+            if should_gate:
+                if on_hitl_event is None:
+                    raise RuntimeError(
+                        "HITL is enabled for this node, "
+                        "but no event callback was provided."
+                    )
+
+                approval_decision = None
+
+                async for event in hitl_manager.approval_interrupt(
+                        action=step_type,
+                        detail={
+                            "plan_step": current_plan,
+                            "step_type": step_type,
+                            "current_step": current_step,
+                        },
+                        severity="HIGH",
+                        current_state={
+                            "username": state.get("username"),
+                            "current_step": current_step,
+                        },
+                ):
+                    await on_hitl_event(event)
+
+                    if event.event_type in {
+                        "approved",
+                        "rejected",
+                        "modified",
+                        "timeout",
+                    }:
+                        approval_decision = event.event_type
+
+                if approval_decision != "approved":
+                    raise RuntimeError(
+                        f"Human approval did not approve step "
+                        f"'{current_plan}': {approval_decision or 'no decision'}"
+                    )
+
+            result = await handler(handler_state)
+
         except Exception as exc:
             logger.exception("Executor step failed: %s", current_plan)
             result = {
@@ -83,7 +175,8 @@ async def executor_node(state: BugFixState) -> dict[str, Any]:
             }
         ],
     }
-
+    if additional_description is not None:
+        updates["description"] = additional_description
     if result.get("status") in {"error", "not_implemented"}:
         updates["error"] = result.get("error", "executor_step_failed")
 

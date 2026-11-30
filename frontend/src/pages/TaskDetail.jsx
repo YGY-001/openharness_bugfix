@@ -1,8 +1,18 @@
 import { useEffect, useState } from "react"
-import { getTask } from "../api"
+import {
+  getTask,
+  submitHITLApproval,
+  submitHITLData,
+} from "../api"
 import PipelineProgress from "../components/PipelineProgress"
 import ResultsPanel from "../components/ResultsPanel"
 import { useNavigate, useParams } from "react-router-dom"
+
+const modeLabels = {
+  auto: "自动规划",
+  analyze: "Bug 分析",
+  fix: "完整修复",
+}
 
 const statusLabels = {
   pending: "待处理",
@@ -21,7 +31,60 @@ export default function TaskDetail({ username, onLogout })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [pollError, setPollError] = useState("")
+  const [hitlAnswer, setHitlAnswer] = useState("")
+  const [approvalComment, setApprovalComment] = useState("")
+  const [hitlSubmitting, setHitlSubmitting] = useState(false)
+  const [hitlMessage, setHitlMessage] = useState("")
+  const [hitlError, setHitlError] = useState("")
 
+  async function handleSubmitHITLData(event) {
+      event.preventDefault()
+
+      setHitlSubmitting(true)
+      setHitlMessage("")
+      setHitlError("")
+
+      try {
+        await submitHITLData(
+          task.task_id,
+          task.data_request_id,
+          hitlAnswer,
+        )
+
+        setHitlAnswer("")
+        setHitlMessage("回答已提交。")
+        setTask(await getTask(taskId))
+      } catch (err) {
+        setHitlError(err.message)
+      } finally {
+        setHitlSubmitting(false)
+      }
+  }
+
+async function handleSubmitApproval(decision) {
+  setHitlSubmitting(true)
+  setHitlMessage("")
+  setHitlError("")
+
+  try {
+    await submitHITLApproval(
+      task.task_id,
+      task.approval_id,
+      decision,
+      approvalComment,
+    )
+
+    setApprovalComment("")
+    setHitlMessage(
+      decision === "approved" ? "已提交批准。" : "已提交拒绝。",
+    )
+    setTask(await getTask(taskId))
+  } catch (err) {
+    setHitlError(err.message)
+  } finally {
+    setHitlSubmitting(false)
+  }
+}
   useEffect(() => {
       let active = true
 
@@ -137,11 +200,114 @@ export default function TaskDetail({ username, onLogout })
           <p className="dashboard-error">{task.error}</p>
         )}
       </section>
+      {(task.data_request_id || task.approval_required) && (
+  <section className="task-panel">
+    <h2>需要你的处理</h2>
+
+    {task.data_request_id && (
+      <form onSubmit={handleSubmitHITLData}>
+        <p>{task.data_question || "Agent 需要补充信息。"}</p>
+
+        <textarea
+          value={hitlAnswer}
+          onChange={(event) => setHitlAnswer(event.target.value)}
+          placeholder="输入回答"
+          required
+        />
+
+        <button type="submit" disabled={hitlSubmitting}>
+          {hitlSubmitting ? "提交中..." : "提交回答"}
+        </button>
+      </form>
+    )}
+
+    {(task.data_request_id || task.approval_required) && (
+  <section className="task-panel hitl-panel">
+    <div className="hitl-heading">
+      <span className="hitl-badge">等待你的处理</span>
+      <h2>人工介入</h2>
+    </div>
+
+    {task.data_request_id && (
+      <form className="hitl-form" onSubmit={handleSubmitHITLData}>
+        <label className="hitl-label">
+          Agent 的问题
+          <span className="hitl-question">
+            {task.data_question || "Agent 需要补充信息。"}
+          </span>
+        </label>
+
+        <textarea
+          className="hitl-input"
+          value={hitlAnswer}
+          onChange={(event) => setHitlAnswer(event.target.value)}
+          placeholder="输入回答"
+          required
+        />
+
+        <button
+          className="hitl-button hitl-button-primary"
+          type="submit"
+          disabled={hitlSubmitting}
+        >
+          {hitlSubmitting ? "提交中..." : "提交回答"}
+        </button>
+      </form>
+    )}
+
+    {task.approval_required && task.approval_id && (
+      <div className="hitl-form">
+        <p className="hitl-question">
+          Agent 正在等待你批准或拒绝操作。
+        </p>
+
+        <label className="hitl-label">
+          审批备注
+          <textarea
+            className="hitl-input"
+            value={approvalComment}
+            onChange={(event) => setApprovalComment(event.target.value)}
+            placeholder="可选：说明批准或拒绝的理由"
+          />
+        </label>
+
+        <div className="hitl-actions">
+          <button
+            className="hitl-button hitl-button-approve"
+            type="button"
+            disabled={hitlSubmitting}
+            onClick={() => handleSubmitApproval("approved")}
+          >
+            批准
+          </button>
+
+          <button
+            className="hitl-button hitl-button-reject"
+            type="button"
+            disabled={hitlSubmitting}
+            onClick={() => handleSubmitApproval("rejected")}
+          >
+            拒绝
+          </button>
+        </div>
+      </div>
+    )}
+
+    {hitlMessage && <p className="hitl-message">{hitlMessage}</p>}
+    {hitlError && <p className="dashboard-error">{hitlError}</p>}
+  </section>
+)}
+
+    {hitlMessage && <p>{hitlMessage}</p>}
+    {hitlError && <p className="dashboard-error">{hitlError}</p>}
+  </section>
+)}
       <section className="task-panel">
           <h2>任务信息</h2>
           <p>任务 ID：{task.task_id}</p>
           <p>会话 ID：{task.session_id}</p>
           <p>编程语言：{task.language || "未知"}</p>
+          <p>执行模式：{modeLabels[task.mode] || "自动规划"}</p>
           <p>
             创建时间：
             {task.created_at

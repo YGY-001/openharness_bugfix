@@ -1,6 +1,6 @@
 import { useState } from "react"
 
-export default function CodeForm({ onSubmitBug, submitting }) {
+export default function CodeForm({ onSubmitBug, submitting ,mode,onModeChange},) {
   const [code, setCode] = useState("")
   const [language, setLanguage] = useState("java")
   const [description, setDescription] = useState("")
@@ -12,6 +12,7 @@ export default function CodeForm({ onSubmitBug, submitting }) {
     const success = await onSubmitBug({
       code,
       language,
+      mode,
       description: description.trim() || null,
       test_case: testCase.trim() || null,
     })
@@ -25,6 +26,28 @@ export default function CodeForm({ onSubmitBug, submitting }) {
 
   return (
     <form className="code-form" onSubmit={handleSubmit}>
+        <div className="mode-switch">
+          <button
+            type="button"
+            className={`mode-button ${mode === "analyze" ? "active" : ""}`}
+            aria-pressed={mode === "analyze"}
+            disabled={submitting}
+            onClick={() => onModeChange("analyze")}
+          >
+            🔍 Bug 分析
+          </button>
+
+          <button
+            type="button"
+            className={`mode-button ${mode === "fix" ? "active" : ""}`}
+            aria-pressed={mode === "fix"}
+            disabled={submitting}
+            onClick={() => onModeChange("fix")}
+          >
+            🔧 完整修复
+          </button>
+        </div>
+
       <label>
         编程语言
         <select

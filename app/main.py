@@ -4,13 +4,14 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks,Query,Depends
 from app.schemas import (
     BugSubmitRequest, BugSubmitAccepted , ResumeRequest, BugTaskListResponse,
     UserRegisterRequest, UserRegisterResponse, UserLoginRequest, UserLoginResponse, SessionListResponse,
-    TaskStatsResponse,BugTaskDetailResponse
+    TaskStatsResponse,BugTaskDetailResponse,HITLDataRequest,HITLApproveRequest
 )
 from app.auth_security import hash_password, verify_password, create_access_token
 from app.task_store import TaskStore
 from app.task_runner import run_bugfix_task,task_persistence,reserve_task
 from app.user_store import UserStore
 from app.auth_dependencies import get_current_user
+from app.human_in_the_loop import hitl_manager
 
 app = FastAPI(title="Bugfix Agent")
 task_store = TaskStore()
@@ -102,6 +103,7 @@ async def submit_bug(
         "file_path": bug.file_path or "",
         "severity": bug.severity,
         "test_case": bug.test_case,
+        "mode":bug.mode
     }
     task_store.save(task_id, task)
 
@@ -124,6 +126,139 @@ async def get_bug_task(task_id: str,username: str = Depends(get_current_user), )
     if task is None or task.get("username") != username:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
+
+@app.post("/api/hitl/approve")
+async def submit_hitl_approval(
+    request: HITLApproveRequest,
+    username: str = Depends(get_current_user),
+):
+    task = task_store.get(request.task_id)
+
+    # 确认任务存在且属于当前登录用户。
+    if task is None or task.get("username") != username:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found",
+        )
+
+    # 确认这个审批 ID 确实是该任务当前等待的审批。
+    if (
+        not task.get("approval_required")
+        or task.get("approval_id") != request.approval_id
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found",
+        )
+
+    accepted = hitl_manager.submit_approval(
+        request_id=request.approval_id,
+        decision=request.decision,
+        comment=request.comment,
+        modifications=request.modifications,
+    )
+
+    if not accepted:
+        raise HTTPException(
+            status_code=409,
+            detail="Approval request is no longer pending",
+        )
+
+    task_store.update(
+        request.task_id,
+        {
+            "approval_required": False,
+            "approval_id": None,
+        },
+    )
+
+    return {
+        "status": "accepted",
+        "decision": request.decision,
+        "task_id": request.task_id,
+    }
+@app.post("/api/hitl/data")
+async def submit_hitl_data(
+    request: HITLDataRequest,
+    username: str = Depends(get_current_user),
+):
+    task = task_store.get(request.task_id)
+
+    # 确认任务存在且属于当前登录用户。
+    if task is None or task.get("username") != username:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found",
+        )
+
+    # 确认这个请求 ID 是该任务当前等待的数据请求。
+    if task.get("data_request_id") != request.request_id:
+        raise HTTPException(
+            status_code=404,
+            detail="Data request not found",
+        )
+
+    accepted = hitl_manager.submit_data_response(
+        request_id=request.request_id,
+        answer=request.answer,
+        metadata=request.metadata,
+    )
+
+    if not accepted:
+        raise HTTPException(
+            status_code=409,
+            detail="Data request is no longer pending",
+        )
+
+    task_store.update(
+        request.task_id,
+        {
+            "data_request_id": None,
+            "data_question": None,
+        },
+    )
+
+    return {
+        "status": "accepted",
+        "task_id": request.task_id,
+    }
+
+@app.get("/api/hitl/pending")
+async def list_pending_hitl(
+    username: str = Depends(get_current_user),
+):
+    task_result = task_store.list_tasks(
+        username=username,
+        limit=100,
+    )
+
+    pending = []
+
+    for task in task_result.get("tasks", []):
+        task_id = task.get("task_id")
+
+        if task.get("approval_required") and task.get("approval_id"):
+            pending.append({
+                "request_id": task["approval_id"],
+                "task_id": task_id,
+                "type": "approval",
+                "severity": task.get("severity", "MEDIUM"),
+                "description": task.get("description", ""),
+            })
+
+        if task.get("data_request_id"):
+            pending.append({
+                "request_id": task["data_request_id"],
+                "task_id": task_id,
+                "type": "data_request",
+                "question": task.get("data_question", ""),
+                "description": task.get("description", ""),
+            })
+
+    return {
+        "pending": pending,
+        "count": len(pending),
+    }
 
 @app.post("/api/session/resume")
 async def resume_session(request: ResumeRequest,background_tasks:BackgroundTasks,
@@ -206,6 +341,7 @@ async def resume_session(request: ResumeRequest,background_tasks:BackgroundTasks
             "file_path": "",
             "severity": "MEDIUM",
             "test_case": state.get("test_case"),
+            "mode": state.get("mode", "auto"),
         }
         task_store.save(task_id, task)
 

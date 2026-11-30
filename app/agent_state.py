@@ -8,7 +8,7 @@ class BugFixState(TypedDict):
     description: str | None
     test_case: str | None
     username: str | None
-    mode: Literal["analyze", "fix"]
+    mode: Literal["analyze", "fix","auto"]
 
     # 计划
     plan: list[str]
@@ -42,7 +42,7 @@ def create_initial_state(
     test_case: str | None = None,
     description: str | None = None,
     username: str | None = None,
-    mode: Literal["analyze", "fix"] = "fix",
+    mode: Literal["analyze", "fix","auto"] = "auto",
 ) -> BugFixState:
     return {
         "username":username,

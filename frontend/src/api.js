@@ -99,3 +99,25 @@ export function logout() {
   localStorage.removeItem("token")
   localStorage.removeItem("username")
 }
+
+export function submitHITLApproval(
+  taskId,
+  approvalId,
+  decision,
+  comment = "",
+) {
+  return request("POST", "/hitl/approve", {
+    task_id: taskId,
+    approval_id: approvalId,
+    decision,
+    comment,
+  })
+}
+
+export function submitHITLData(taskId, requestId, answer) {
+  return request("POST", "/hitl/data", {
+    task_id: taskId,
+    request_id: requestId,
+    answer,
+  })
+}

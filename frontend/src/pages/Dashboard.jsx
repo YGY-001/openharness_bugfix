@@ -23,6 +23,8 @@ export default function Dashboard({ username, onLogout }) {
   const [submitMessage, setSubmitMessage] = useState("")
   const [submitError, setSubmitError] = useState("")
   const [healthStatus, setHealthStatus] = useState("checking")
+  const [mode, setMode] = useState("analyze")
+
   useEffect(() => {
       let active = true
 
@@ -127,6 +129,8 @@ export default function Dashboard({ username, onLogout }) {
         <CodeForm
           onSubmitBug={handleSubmitBug}
           submitting={submitting}
+          mode={mode}
+          onModeChange={setMode}
         />
 
         {submitMessage && (

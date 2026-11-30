@@ -596,3 +596,165 @@
     gap: 4px;
   }
 }
+.mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.code-form .mode-switch .mode-button {
+  border: 1px solid #374151;
+  border-radius: 8px;
+  padding: 10px 14px;
+  color: #cbd5e1;
+  background: #1f2937;
+  cursor: pointer;
+}
+
+.code-form .mode-switch .mode-button.active {
+  border-color: #2563eb;
+  color: white;
+  background: #2563eb;
+}
+
+.code-form .mode-switch .mode-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+.hitl-panel {
+  margin-top: 20px;
+  border-color: #b45309;
+  background:
+    linear-gradient(145deg, rgb(120 53 15 / 16%), transparent 55%),
+    #111827;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+
+.hitl-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.hitl-heading h2 {
+  margin: 0;
+  color: #fef3c7;
+}
+
+.hitl-badge {
+  padding: 5px 10px;
+  border: 1px solid rgb(245 158 11 / 45%);
+  border-radius: 999px;
+  color: #fcd34d;
+  background: rgb(120 53 15 / 25%);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.hitl-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.hitl-label {
+  display: grid;
+  gap: 8px;
+  color: #cbd5e1;
+  font-size: 14px;
+}
+
+.hitl-question {
+  color: #f3f4f6;
+  line-height: 1.6;
+}
+
+.hitl-input {
+  width: 100%;
+  min-height: 92px;
+  padding: 12px 14px;
+  border: 1px solid #475569;
+  border-radius: 9px;
+  color: #f9fafb;
+  background: #0b1120;
+  font: inherit;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hitl-input::placeholder {
+  color: #64748b;
+}
+
+.hitl-input:focus {
+  border-color: #f59e0b;
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(245 158 11 / 18%);
+}
+
+.hitl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.hitl-button {
+  min-width: 112px;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: white;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.hitl-button:hover:not(:disabled) {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+
+.hitl-button:focus-visible {
+  outline: 3px solid rgb(255 255 255 / 35%);
+  outline-offset: 2px;
+}
+
+.hitl-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.hitl-button-primary {
+  background: #2563eb;
+}
+
+.hitl-button-approve {
+  background: #15803d;
+}
+
+.hitl-button-reject {
+  background: #b91c1c;
+}
+
+.hitl-message {
+  margin: 14px 0 0;
+  color: #86efac;
+}
+
+@media (max-width: 600px) {
+  .hitl-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .hitl-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .hitl-button {
+    width: 100%;
+  }
+}
