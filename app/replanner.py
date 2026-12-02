@@ -33,6 +33,18 @@ async def replanner_node(state: BugFixState) -> dict[str, Any]:
     test_passed = state.get("test_passed")
     replan_count = state.get("replan_count", 0)
 
+    error = state.get("error") or ""
+    #审批类错误不再重规划
+    if error.startswith("approval_"):
+        logger.info(
+            "Replanner stops after an unapproved action: %s",
+            error,
+        )
+        return {
+            "done": True,
+            "error": error,
+        }
+
     logger.info(
         "Replanner checks result: test_passed=%s, replan_count=%s",
         test_passed,

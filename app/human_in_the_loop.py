@@ -152,6 +152,9 @@ class HITLManager:
         # 已经完成审批的记录
         self._approval_log: list[dict[str, Any]] = []
 
+        #  正在等待确认的请求
+        self._pending_confirmations: dict[str, ApprovalRequest] = {}
+
         # request_id -> 用来接收用户回答的 asyncio.Queue
         self._response_queues: dict[str, asyncio.Queue] = {}
 
@@ -402,10 +405,11 @@ class HITLManager:
         queue = self._response_queues.get(request_id)
 
         # 防止把审批响应放进数据请求的队列。
-        if (
-            queue is None
-            or request_id not in self._pending_approvals
-        ):
+        is_pending = (
+                request_id in self._pending_approvals
+                or request_id in self._pending_confirmations
+        )
+        if queue is None or not is_pending:
             logger.warning(
                 "[HITL] No pending approval: %s",
                 request_id,
@@ -428,10 +432,129 @@ class HITLManager:
         queue.put_nowait(response)
         return True
 
+    async def confirm(
+        self,
+        question: str,
+        timeout: int = 120,
+    ) -> AsyncIterator[HITLEvent]:
+        """向用户提出是/否确认，并等待回答。"""
+
+        request = ApprovalRequest(
+            request_id=f"confirm-{uuid.uuid4().hex[:12]}",
+            request_type=InterruptType.CONFIRMATION,
+            action="confirm",
+            detail={"question": question},
+            severity="MEDIUM",
+            timeout=timeout,
+        )
+
+        self._pending_confirmations[request.request_id] = request
+
+        queue: asyncio.Queue = asyncio.Queue()
+        self._response_queues[request.request_id] = queue
+
+        yield HITLEvent(
+            event_type="interrupt",
+            request=request,
+            message=f"[确认] {question}",
+        )
+
+        try:
+            response: ApprovalResponse = await asyncio.wait_for(
+                queue.get(),
+                timeout=timeout,
+            )
+
+            yield HITLEvent(
+                event_type=response.decision.value,
+                request=request,
+                response=response,
+                message=response.comment,
+            )
+
+        except asyncio.TimeoutError:
+            timeout_response = ApprovalResponse(
+                request_id=request.request_id,
+                decision=ApprovalDecision.REJECTED,
+                comment="确认超时，按拒绝处理",
+            )
+
+            yield HITLEvent(
+                event_type="timeout",
+                request=request,
+                response=timeout_response,
+                message="确认超时，按拒绝处理",
+            )
+
+        finally:
+            self._pending_confirmations.pop(request.request_id, None)
+            self._response_queues.pop(request.request_id, None)
+
+    def answer_confirm(
+        self,
+        request_id: str,
+        approved: bool,
+        comment: str = "",
+    ) -> bool:
+        """提交确认结果。"""
+
+        decision = "approved" if approved else "rejected"
+
+        return self.submit_approval(
+            request_id=request_id,
+            decision=decision,
+            comment=comment,
+        )
+
+    def create_langgraph_interrupt_data(
+        self,
+        request: ApprovalRequest,
+    ) -> dict[str, Any]:
+        """把审批请求转换成可以传给 LangGraph 的普通字典。"""
+
+        return {
+            "hitl_request_id": request.request_id,
+            "hitl_type": request.request_type.value,
+            "hitl_action": request.action,
+            "hitl_detail": request.detail,
+            "hitl_severity": request.severity,
+        }
+
+    def parse_langgraph_resume_data(
+        self,
+        resume_data: dict[str, Any],
+    ) -> ApprovalResponse:
+        """把 LangGraph 恢复时收到的字典还原成审批响应。"""
+
+        decision_text = resume_data.get("decision", "rejected")
+
+        try:
+            decision = ApprovalDecision(decision_text)
+        except ValueError:
+            # 恢复数据里的决定值无效时，按拒绝处理。
+            decision = ApprovalDecision.REJECTED
+
+        return ApprovalResponse(
+            request_id=resume_data.get("request_id", ""),
+            decision=decision,
+            comment=resume_data.get("comment", ""),
+            modifications=resume_data.get("modifications", {}),
+        )
+
     def get_pending_approvals(self) -> list[ApprovalRequest]:
         """返回当前仍在等待用户决定的审批请求。"""
 
         return list(self._pending_approvals.values())
+
+    def get_pending_data_requests(self) -> list[DataRequest]:
+        """返回所有正在等待用户补充信息的请求。"""
+
+        return list(self._pending_data_requests.values())
+
+    def get_pending_confirmations(self) -> list[ApprovalRequest]:
+        """返回所有正在等待是/否确认的请求。"""
+
+        return list(self._pending_confirmations.values())
 
     def get_approval_log(
         self,
@@ -439,8 +562,37 @@ class HITLManager:
     ) -> list[dict[str, Any]]:
         """返回最近的审批记录。"""
 
-        return self._approval_log[-limit:]
+        if limit <= 0:
+            return []
 
+        return [
+            dict(entry)
+            for entry in self._approval_log[-limit:]
+        ]
+
+    def get_hitl_summary(self) -> dict[str, Any]:
+        """返回 HITL 管理器的计数和关键配置。"""
+
+        return {
+            "pending_approvals": len(self._pending_approvals),
+            "pending_data_requests": len(self._pending_data_requests),
+            "pending_confirmations": len(self._pending_confirmations),
+            "total_approvals_logged": len(self._approval_log),
+            "config": {
+                "interrupt_before": list(
+                    self.config.interrupt_before
+                ),
+                "interrupt_after": list(
+                    self.config.interrupt_after
+                ),
+                "interrupt_on_tools": list(
+                    self.config.interrupt_on_tools
+                ),
+                "auto_approve_safe_ops": (
+                    self.config.auto_approve_safe_ops
+                ),
+            },
+        }
     def _log_approval(
         self,
         request: ApprovalRequest,
@@ -552,8 +704,31 @@ def create_request_approval_tool(
 
     return request_approval
 #全局共享实例
-hitl_manager = HITLManager(
-    HITLConfig(
-        interrupt_before=["fix"],
+def create_hitl_manager(
+    interrupt_before: list[str] | None = None,
+    interrupt_on_tools: list[str] | None = None,
+    approval_timeout: int = 300,
+) -> HITLManager:
+    """按给定策略创建 HITL 管理器。"""
+
+    config = HITLConfig(
+        interrupt_before=(
+            interrupt_before
+            if interrupt_before is not None
+            else ["fix"]
+        ),
+        interrupt_on_tools=(
+            interrupt_on_tools
+            if interrupt_on_tools is not None
+            else ["write_file", "git_commit", "apply_patch"]
+        ),
+        approval_timeout=approval_timeout,
     )
+
+    return HITLManager(config=config)
+
+
+# 全局共享实例
+hitl_manager = create_hitl_manager(
+    interrupt_before=["fix"],
 )

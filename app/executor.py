@@ -117,6 +117,8 @@ async def executor_node(state: BugFixState,
                 on_hitl_event is not None,
                 hitl_manager.get_interrupt_before_nodes(),
             )
+            approval_decision = "approved"
+
             if should_gate:
                 if on_hitl_event is None:
                     raise RuntimeError(
@@ -149,13 +151,16 @@ async def executor_node(state: BugFixState,
                     }:
                         approval_decision = event.event_type
 
-                if approval_decision != "approved":
-                    raise RuntimeError(
-                        f"Human approval did not approve step "
-                        f"'{current_plan}': {approval_decision or 'no decision'}"
-                    )
-
-            result = await handler(handler_state)
+            if approval_decision == "approved":
+                result = await handler(handler_state)
+            else:
+                result = {
+                    "status": "error",
+                    "error": (
+                        f"approval_{approval_decision or 'missing'}: "
+                        f"Fix step was not approved: {current_plan}"
+                    ),
+                }
 
         except Exception as exc:
             logger.exception("Executor step failed: %s", current_plan)

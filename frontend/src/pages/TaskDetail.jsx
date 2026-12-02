@@ -200,28 +200,7 @@ async function handleSubmitApproval(decision) {
           <p className="dashboard-error">{task.error}</p>
         )}
       </section>
-      {(task.data_request_id || task.approval_required) && (
-  <section className="task-panel">
-    <h2>需要你的处理</h2>
-
-    {task.data_request_id && (
-      <form onSubmit={handleSubmitHITLData}>
-        <p>{task.data_question || "Agent 需要补充信息。"}</p>
-
-        <textarea
-          value={hitlAnswer}
-          onChange={(event) => setHitlAnswer(event.target.value)}
-          placeholder="输入回答"
-          required
-        />
-
-        <button type="submit" disabled={hitlSubmitting}>
-          {hitlSubmitting ? "提交中..." : "提交回答"}
-        </button>
-      </form>
-    )}
-
-    {(task.data_request_id || task.approval_required) && (
+       {(task.data_request_id || task.approval_required) && (
   <section className="task-panel hitl-panel">
     <div className="hitl-heading">
       <span className="hitl-badge">等待你的处理</span>
@@ -255,53 +234,48 @@ async function handleSubmitApproval(decision) {
       </form>
     )}
 
-    {task.approval_required && task.approval_id && (
-      <div className="hitl-form">
-        <p className="hitl-question">
-          Agent 正在等待你批准或拒绝操作。
-        </p>
+        {task.approval_required && task.approval_id && (
+          <div className="hitl-form">
+            <p className="hitl-question">
+              Agent 正在等待你批准或拒绝操作。
+            </p>
 
-        <label className="hitl-label">
-          审批备注
-          <textarea
-            className="hitl-input"
-            value={approvalComment}
-            onChange={(event) => setApprovalComment(event.target.value)}
-            placeholder="可选：说明批准或拒绝的理由"
-          />
-        </label>
+            <label className="hitl-label">
+              审批备注
+              <textarea
+                className="hitl-input"
+                value={approvalComment}
+                onChange={(event) => setApprovalComment(event.target.value)}
+                placeholder="可选：说明批准或拒绝的理由"
+              />
+            </label>
 
-        <div className="hitl-actions">
-          <button
-            className="hitl-button hitl-button-approve"
-            type="button"
-            disabled={hitlSubmitting}
-            onClick={() => handleSubmitApproval("approved")}
-          >
-            批准
-          </button>
+            <div className="hitl-actions">
+              <button
+                className="hitl-button hitl-button-approve"
+                type="button"
+                disabled={hitlSubmitting}
+                onClick={() => handleSubmitApproval("approved")}
+              >
+                批准
+              </button>
 
-          <button
-            className="hitl-button hitl-button-reject"
-            type="button"
-            disabled={hitlSubmitting}
-            onClick={() => handleSubmitApproval("rejected")}
-          >
-            拒绝
-          </button>
-        </div>
-      </div>
+              <button
+                className="hitl-button hitl-button-reject"
+                type="button"
+                disabled={hitlSubmitting}
+                onClick={() => handleSubmitApproval("rejected")}
+              >
+                拒绝
+              </button>
+            </div>
+          </div>
+        )}
+
+        {hitlMessage && <p className="hitl-message">{hitlMessage}</p>}
+        {hitlError && <p className="dashboard-error">{hitlError}</p>}
+      </section>
     )}
-
-    {hitlMessage && <p className="hitl-message">{hitlMessage}</p>}
-    {hitlError && <p className="dashboard-error">{hitlError}</p>}
-  </section>
-)}
-
-    {hitlMessage && <p>{hitlMessage}</p>}
-    {hitlError && <p className="dashboard-error">{hitlError}</p>}
-  </section>
-)}
       <section className="task-panel">
           <h2>任务信息</h2>
           <p>任务 ID：{task.task_id}</p>
