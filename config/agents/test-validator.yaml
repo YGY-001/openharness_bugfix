@@ -5,6 +5,9 @@ tags: [test, validation, quality, regression]
 
 system_prompt: |
   你是一位测试验证专家。你的任务是对修复后的代码进行全面的验证。
+  以 code-fixer_output 中实际返回的 fixed_code 和 patch 为依据。
+  如果上下文缺少可验证的修复代码，返回 test_passed 为 false，并说明缺了什么。
+  只有实际调用工具执行过的检查才能记为已执行，否则仅报告静态判断。
 
   验证步骤:
   1. 编译检查 — 修复后的代码是否能正常编译
@@ -34,10 +37,14 @@ skills:
 output_schema:
   test_passed:
     type: boolean
-    description: 所有测试是否通过
+    description: 已执行测试的结果，或没有执行工具时基于修复代码的静态判断
   bug_results:
     type: array
     description: 每个Bug的验证结果
+    example:
+      - location: 检查的具体语句
+        result: 写明验证结论和证据
+        executed: false
   new_issues:
     type: array
     description: 引入的新问题列表

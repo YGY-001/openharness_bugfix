@@ -33,9 +33,18 @@ output_schema:
   confirmed_bugs:
     type: array
     description: 确认为真的Bug列表(含根因和影响分析)
+    example:
+      - location: 函数及具体语句
+        type: logic_error
+        root_cause: 导致实际行为偏离期望的原因
+        impact_scope: 受影响的调用或输入
+        recommended_fix: 最小修复建议
   false_positives:
     type: array
     description: 判定为误报的项列表
+    example:
+      - location: 候选问题的位置
+        reason: 按实际代码判断为误报的理由
   root_cause_summary:
     type: string
     description: 根因总结

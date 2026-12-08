@@ -273,12 +273,30 @@ async def resume_session(request: ResumeRequest,background_tasks:BackgroundTasks
 
     state = snapshot.get("state") or {}
 
-    if "last_node" not in state:
+    is_dynamic_checkpoint = (
+            state.get("workflow") == "dynamic_delegation"
+    )
+
+    if is_dynamic_checkpoint:
+        agent_plan = state.get("agent_plan")
+        current_step = state.get("current_step", -1)
+
+        checkpoint_is_valid = (
+                isinstance(agent_plan, list)
+                and isinstance(state.get("plan_id"), str)
+                and bool(state.get("plan_id"))
+                and isinstance(current_step, int)
+                and 0 <= current_step <= len(agent_plan)
+        )
+    else:
+        # 兼容原来 Plan-Execute / LangGraph 使用的检查点。
+        checkpoint_is_valid = bool(state.get("last_node"))
+
+    if not checkpoint_is_valid:
         raise HTTPException(
             status_code=409,
-            detail="Snapshot does not contain a resume checkpoint",
+            detail="Snapshot does not contain a valid resume checkpoint",
         )
-
     prefix = "session-"
     if not request.session_id.startswith(prefix):
         raise HTTPException(
@@ -366,7 +384,11 @@ async def resume_session(request: ResumeRequest,background_tasks:BackgroundTasks
         "session_id": request.session_id,
         "checkpoint_id": snapshot.get("checkpoint_id"),
         "current_step": state.get("current_step", 0),
-        "total_steps": len(state.get("plan", [])),
+        "total_steps": (
+            len(state.get("agent_plan", []))
+            if is_dynamic_checkpoint
+            else len(state.get("plan", []))
+        ),
     }
 
 @app.get("/api/session/list", response_model=SessionListResponse)
@@ -392,11 +414,26 @@ async def list_sessions(
         state_username = state.get("username")
         owner_matches = state_username in (None, username)
 
+        has_dynamic_checkpoint = (
+                state.get("workflow") == "dynamic_delegation"
+                and isinstance(state.get("agent_plan"), list)
+                and bool(state.get("plan_id"))
+                and isinstance(state.get("current_step"), int)
+                and 0 <= state.get("current_step", -1) <= len(
+            state.get("agent_plan", [])
+        )
+        )
+
+        has_resume_checkpoint = (
+                bool(state.get("last_node"))
+                or has_dynamic_checkpoint
+        )
+
         resumable = (
-            snapshot is not None
-            and bool(state.get("last_node"))
-            and state.get("done") is not True
-            and owner_matches
+                snapshot is not None
+                and has_resume_checkpoint
+                and state.get("done") is not True
+                and owner_matches
         )
 
         sessions.append(

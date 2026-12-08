@@ -14,6 +14,14 @@ from app.llm_client import get_api_config
 
 logger = logging.getLogger("delegation.sub_agent")
 
+_SYNTHESIS_FIELD_TYPES = {
+    "string": str,
+    "array": list,
+    "object": dict,
+    "boolean": bool,
+    "integer": int,
+}
+
 @dataclass
 class SubAgentResult:
     """子 Agent 一次任务的执行结果。"""
@@ -103,6 +111,11 @@ class SubAgent:
 
             # 运行 Agent 的 ReAct 循环，并把执行步骤整理成最终报告。
             steps = await self._run_react_loop()
+
+            if not steps:
+                raise RuntimeError(
+                    "SubAgent completed without executing any steps."
+                )
             report, structured = await self._synthesize(steps)
 
             # 有子边界时，把结构化结果合并回父边界，再清理子边界。
@@ -201,7 +214,9 @@ class SubAgent:
             )
 
             if not think_result:
-                break
+                raise RuntimeError(
+                    "SubAgent returned an empty thinking result."
+                )
 
             # 先记录模型的思考和行动决定。
             step = {
@@ -256,7 +271,7 @@ class SubAgent:
         memory: list[dict[str, str]],
         user_msg: str,
         iteration: int,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]  :
         """调用大模型，获取下一步行动决定。"""
 
         messages = [
@@ -295,7 +310,7 @@ class SubAgent:
                 "[SubAgent:%s] Think failed",
                 self._task_id,
             )
-            return None
+            raise
     def _parse_thinking_response(
         self,
         response: str,
@@ -318,10 +333,11 @@ class SubAgent:
     def _extract_json(self, text: str) -> str:
         """从模型文本中提取 JSON 内容。"""
 
-        # 优先提取 Markdown 的代码围栏，例如 ```json ... ```
-        match = re.search(
-            r"```(?:json)?\s*([\s\S]*?)```",
+        # 只去掉包住整个回答的围栏，保留 JSON 字符串中的代码围栏。
+        match = re.fullmatch(
+            r"\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*",
             text,
+            flags=re.IGNORECASE,
         )
         if match:
             return match.group(1).strip()
@@ -366,7 +382,7 @@ class SubAgent:
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "max_tokens": 2000,
+            "max_tokens": 4000,
             "temperature": 0.3,
         }
 
@@ -498,19 +514,30 @@ class SubAgent:
 
     def _build_synthesize_system(self) -> str:
         """构建最终报告阶段的系统提示词。"""
-        schema_desc = json.dumps(
-            self.definition.output_schema,
-            ensure_ascii=False,
-            indent=2,
+        fields = []
+        example = {"report": "填写面向用户的中文报告"}
+        for field, spec in self.definition.output_schema.items():
+            if not isinstance(spec, dict):
+                spec = {"type": spec}
+            field_type = spec.get("type", "string")
+            description = spec.get("description", "")
+            fields.append(f"- {field} ({field_type})：{description}")
+            example_type = _SYNTHESIS_FIELD_TYPES.get(field_type, str)
+            example[field] = spec.get("example", example_type())
+
+        fields_text = "\n".join(fields)
+        example_json = json.dumps(example, ensure_ascii=False, indent=2)
+        role_prompt = self.definition.system_prompt or f"你是{self.definition.description}。"
+        return (
+            f"{role_prompt}\n\n"
+            "根据原始任务、上下文和执行步骤生成最终结果。"
+            "使用任务的真实内容替换示例值。没有条目时使用空数组。\n"
+            "只输出一个合法 JSON 对象。把下列字段和中文 report 放在同一个顶层对象。"
+            "不要使用外层 Markdown 围栏或 structured_output、data 等包装字段。"
+            "report 可以包含 Markdown，代码和补丁须作为 JSON 字符串正确转义。\n\n"
+            f"字段说明：\n{fields_text}\n\n"
+            f"输出示例：\n{example_json}"
         )
-        return f"""你是{self.definition.description}。
-        请根据执行步骤生成最终的结构化报告。
-        输出JSON格式，必须包含以下字段:
-        {schema_desc}
-    
-        同时包含:
-        - "report": 人类可读的完整报告（Markdown格式，中文）
-        """
 
     async def _synthesize(
         self,
@@ -535,53 +562,91 @@ class SubAgent:
             {
                 "role": "user",
                 "content": (
-                    f"任务: {self.task_prompt}\n\n"
+                    f"任务：{self.task_prompt}\n\n"
+                    "上下文（包括源代码、期望行为和前序 Agent 结果）：\n"
+                    f"{json.dumps(self.context, ensure_ascii=False, indent=2)}\n\n"
                     f"执行步骤:\n{steps_summary}\n\n"
-                    "请根据以上执行步骤生成最终报告。输出JSON格式。"
+                    "请结合任务上下文和执行步骤，按指定格式生成最终结果。"
                 ),
             },
         ]
 
         try:
             response = await self._call_llm(messages)
-            return self._parse_synthesize_response(response, steps)
-
+            try:
+                return self._parse_synthesize_response(response)
+            except ValueError as exc:
+                logger.warning(
+                    "[SubAgent:%s:%s] Invalid synthesis result; requesting a correction: %s",
+                    self.agent_type,
+                    self._task_id,
+                    exc,
+                )
+                messages.extend([
+                    {"role": "assistant", "content": response},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"上一次回答未通过格式校验：{exc}\n"
+                            "请按系统消息中的示例，重新输出一份完整的顶层 JSON 对象。"
+                            "保留原回答中有证据支持的结论，从原任务和执行步骤补齐遗漏字段。"
+                            "不要编造代码变更或声称运行了未执行的测试。"
+                        ),
+                    },
+                ])
+                corrected_response = await self._call_llm(messages)
+                return self._parse_synthesize_response(corrected_response)
         except Exception:
-            # 模型汇总失败时，根据已有步骤拼接一个简单报告。
-            report = "\n".join(
-                f"## Step {step['iteration']}: "
-                f"{step.get('thought', '')}\n"
-                f"{step.get('result', '')}"
-                for step in steps
+            logger.exception(
+                "[SubAgent:%s] Synthesize failed",
+                self._task_id,
             )
-            return report, {"steps_count": len(steps)}
+            raise
+
     def _parse_synthesize_response(
         self,
         response: str,
-        steps: list[dict[str, Any]],
     ) -> tuple[str, dict[str, Any]]:
         """把最终模型响应解析为报告和结构化结果。"""
 
         try:
-            json_str = self._extract_json(response)
-            data = json.loads(json_str)
+            data = json.loads(response)
+        except json.JSONDecodeError:
+            try:
+                data = json.loads(self._extract_json(response))
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "SubAgent synthesis response is not valid JSON."
+                ) from exc
 
-            report = data.pop(
-                "report",
-                json.dumps(
-                    data,
-                    ensure_ascii=False,
-                    indent=2,
-                ),
+        if not isinstance(data, dict):
+            raise ValueError("SubAgent synthesis response must be a JSON object.")
+
+        output = data.get("structured_output", data)
+        if not isinstance(output, dict):
+            raise ValueError("structured_output must be a JSON object.")
+
+        missing_fields = self.definition.output_schema.keys() - output.keys()
+        if missing_fields:
+            raise ValueError(
+                f"SubAgent synthesis is missing fields: {sorted(missing_fields)}"
             )
 
-            return report, data
+        for field, spec in self.definition.output_schema.items():
+            field_type = spec.get("type") if isinstance(spec, dict) else spec
+            expected_type = _SYNTHESIS_FIELD_TYPES.get(field_type)
+            if output[field] is None or (
+                expected_type is not None and type(output[field]) is not expected_type
+            ):
+                raise ValueError(f"Invalid field '{field}': expected {field_type}.")
 
-        except (json.JSONDecodeError, ValueError):
-            return response, {
-                "raw_response": response,
-                "steps_count": len(steps),
-            }
+        structured_output = {
+            key: value for key, value in output.items() if key != "report"
+        }
+        report = data.get("report") or output.get("report")
+        if not isinstance(report, str) or not report.strip():
+            report = json.dumps(structured_output, ensure_ascii=False, indent=2)
+        return report, structured_output
 
     async def _call_tool(
         self,

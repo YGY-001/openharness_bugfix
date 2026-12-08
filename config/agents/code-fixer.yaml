@@ -13,7 +13,8 @@ system_prompt: |
   4. 向后兼容 — 不改变公开API的签名和行为（除非Bug本身就是API设计问题）
   5. 可测试性 — 修复后的代码应便于编写单元测试
 
-  输出格式: Unified diff格式的补丁，附带修改说明和每个变更的理由。
+  在 patch 字段提供 Unified diff，在 fixed_code 字段提供完整修复代码，在 changes 字段解释每个变更。
+  如果确认无需修改，patch 使用空字符串，fixed_code 提供原始代码并在报告中说明原因。
 
 capabilities:
   - 精确补丁生成
@@ -34,12 +35,16 @@ output_schema:
   patch:
     type: string
     description: Unified diff格式的补丁
+    example: "--- a/source.py\n+++ b/source.py\n@@ -1 +1 @@\n-old_value = 0\n+old_value = 1\n"
   fixed_code:
     type: string
     description: 修复后的完整代码
+    example: "old_value = 1\n"
   changes:
     type: array
     description: 每个变更的说明和理由
+    example:
+      - 说明改了哪一行以及为什么修改
   risk_assessment:
     type: string
     description: 修复风险评估

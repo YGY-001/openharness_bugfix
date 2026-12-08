@@ -56,6 +56,7 @@ class BugTaskResponse(BaseModel):
     analysis_result: dict[str, Any] | None = None
     fix_result: dict[str, Any] | None = None
     validation_result: dict[str, Any] | None = None
+    discussion: dict[str, Any] | None = None
     patch: str | None = None
     fixed_code: str | None = None
     error: str | None = None
@@ -66,6 +67,9 @@ class BugTaskResponse(BaseModel):
     data_request_id: str | None = None
     data_question: str | None = None
     mode: Literal["auto", "analyze", "fix"] = "auto"
+    retry_count: int = 0
+    max_retries: int = 0
+    retrying: bool = False
 #前端展示返回
 class BugTaskDetailResponse(BugTaskResponse):
     code: str | None = None

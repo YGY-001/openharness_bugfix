@@ -10,11 +10,16 @@ export default function PipelineProgress({ task }) {
   return (
     <ol className="pipeline-list">
       {plan.map((step, index) => {
+        // 动态流水线的状态列表保存 Agent 名称；旧流程可能保存完整步骤文本。
+        const agentName = step.split(": ", 1)[0]
         let status = "waiting"
 
-        if (failedSteps.includes(step)) {
+        if (failedSteps.includes(step) || failedSteps.includes(agentName)) {
           status = "failed"
-        } else if (completedSteps.includes(step)) {
+        } else if (
+          completedSteps.includes(step) ||
+          completedSteps.includes(agentName)
+        ) {
           status = "completed"
         } else if (
           task.status === "running" &&
@@ -36,13 +41,18 @@ export default function PipelineProgress({ task }) {
           current: "…",
           waiting: index + 1,
         }
-
+        const stepStatusLabel =
+        status === "current" && task.retry_count > 0
+        ? task.retrying
+          ? `等待重试（${task.retry_count}/${task.max_retries}）`
+          : `重试中（${task.retry_count}/${task.max_retries}）`
+        : statusLabels[status]
         return (
           <li className={`pipeline-item ${status}`} key={`${index}-${step}`}>
             <span className="pipeline-indicator">{icons[status]}</span>
             <span className="pipeline-step-title">{step}</span>
             <span className="pipeline-step-status">
-              {statusLabels[status]}
+              {stepStatusLabel}
             </span>
           </li>
         )

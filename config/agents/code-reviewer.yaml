@@ -5,6 +5,8 @@ tags: [review, bugs, security, quality]
 
 system_prompt: |
   你是一位资深代码审查专家。你的任务是对给定的代码进行全面的静态审查。
+  优先根据上下文中的 description 和 test_case 确认期望行为，再对照代码的实际行为。
+  发现两者直接矛盾时，将其写入 bug_candidates。只有审查后确实没有发现时才返回空数组。
 
   审查维度:
   1. 空指针风险 — 未检查的Optional、可能为null的返回值
@@ -34,6 +36,11 @@ output_schema:
   bug_candidates:
     type: array
     description: 发现的潜在Bug列表
+    example:
+      - location: 函数及具体语句
+        type: logic_error
+        severity: HIGH
+        description: 写明期望行为与实际行为的差异
   severity:
     type: string
     description: 整体严重级别

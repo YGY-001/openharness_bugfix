@@ -5,7 +5,10 @@ from datetime import datetime
 from app.task_persistence import TaskPersistence
 from typing import Any
 from app.human_in_the_loop import HITLEvent
-
+from app.context_isolation import create_context_isolation
+from app.delegation.agent_registry import get_agent_registry
+from app.dynamic_pipeline import run_dynamic_pipeline
+import json
 logger = logging.getLogger(__name__)
 task_persistence = TaskPersistence()
 # 当前活跃的task 避免同一会话重复排入后台
@@ -45,6 +48,26 @@ def _summarize_steps(
         list(dict.fromkeys(completed_steps)),
         list(dict.fromkeys(failed_steps)),
     )
+def _build_discussion_payload(
+    discussion: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(discussion, dict):
+        return None
+
+    consensus = discussion.get("consensus", {})
+
+    if not isinstance(consensus, str):
+        consensus = json.dumps(
+            consensus,
+            ensure_ascii=False,
+        )
+
+    return {
+        "agreed": bool(discussion.get("agreed", False)),
+        "consensus": consensus[:300],
+        "rounds": discussion.get("rounds", 0),
+    }
+
 def reserve_task(task_id: str) -> bool:
     if task_id in _active_task_ids:
         return False
@@ -84,7 +107,11 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
     try:
         resume_progress = 0.0
         if resume_state is not None:
-            total_steps = len(resume_state.get("plan", []))
+            if resume_state.get("workflow") == "dynamic_delegation":
+                total_steps = len(resume_state.get("agent_plan", []))
+            else:
+                total_steps = len(resume_state.get("plan", []))
+
             if total_steps:
                 resume_progress = min(
                     resume_state.get("current_step", 0) / total_steps,
@@ -138,6 +165,79 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
             except Exception:
                 logger.exception("Could not update progress for task %s", task_id)
 
+        # 动态委派的进度回调
+        async def report_dynamic_progress(
+            state: dict[str, Any],
+        ) -> None:
+            plan = state.get("plan", [])
+            total_steps = state.get("total_steps", 0)
+            current_step = state.get("current_step", 0)
+
+            agent_results = state.get("agent_results", {})
+
+            review_result = agent_results.get("code-reviewer")
+            analysis_result = agent_results.get("bug-analyzer")
+            fix_result = agent_results.get("code-fixer")
+            validation_result = agent_results.get("test-validator")
+            discussion_result = _build_discussion_payload(
+                agent_results.get("discussion")
+            )
+            fix_output = (
+                fix_result.get("structured_output", {})
+                if fix_result
+                else {}
+            )
+
+            progress = (
+                min(current_step / total_steps, 1.0)
+                if total_steps
+                else 0.0
+            )
+
+            failed_steps = state.get("failed_steps", [])
+            error = (
+                "; ".join(failed_steps)
+                if failed_steps
+                else None
+            )
+
+            try:
+                task_store.update(
+                    task_id,
+                    {
+                        "status": "running",
+                        "progress": progress,
+                        "plan_title": "Dynamic Agent Delegation",
+                        "plan": plan,
+                        "current_step": current_step,
+                        "total_steps": total_steps,
+                        "completed_steps": state.get(
+                            "completed_steps",
+                            [],
+                        ),
+                        "failed_steps": failed_steps,
+                        "review_result": review_result,
+                        "analysis_result": analysis_result,
+                        "fix_result": fix_result,
+                        "validation_result": validation_result,
+                        "discussion": discussion_result,
+                        "patch": fix_output.get("patch", ""),
+                        "fixed_code": fix_output.get(
+                            "fixed_code",
+                            "",
+                        ),
+                        "retry_count": state.get("retry_count", 0),
+                        "max_retries": state.get("max_retries", 0),
+                        "retrying": state.get("retrying", False),
+                        "error": error,
+                    },
+                )
+            except Exception:
+                logger.exception(
+                    "Could not update dynamic progress for task %s",
+                    task_id,
+                )
+
         async def publish_hitl_event(event: HITLEvent) -> None:
             updates: dict[str, Any] = {}
 
@@ -190,6 +290,115 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
             if updates:
                 task_store.update(task_id, updates)
 
+        if (
+                resume_state is None
+                or resume_state.get("workflow") == "dynamic_delegation"
+        ):
+            dynamic_result = await run_dynamic_pipeline(
+                session_id=task["session_id"],
+                description=task.get("description") or "",
+                code=task["code"],
+                language=task["language"],
+                task_persistence=task_persistence,
+                registry=get_agent_registry(),
+                isolation=create_context_isolation(),
+                test_case=task.get("test_case") or "",
+                mode=task.get("mode", "auto"),
+                username=task.get("username"),
+                resume_state=resume_state,
+                on_progress=report_dynamic_progress,
+                on_hitl_event=publish_hitl_event,
+            )
+
+            persisted_plan = dynamic_result.get("plan") or {}
+            todos = persisted_plan.get("todos", [])
+
+            # API 响应模型里的 plan 是字符串列表。
+            plan = [
+                f"{todo.get('agent', 'unknown')}: "
+                f"{todo.get('title', '')}"
+                for todo in todos
+            ]
+
+            agent_results = dynamic_result.get("agent_results", {})
+            review_result = agent_results.get("code-reviewer")
+            analysis_result = agent_results.get("bug-analyzer")
+            fix_result = agent_results.get("code-fixer")
+            validation_result = agent_results.get("test-validator")
+            discussion_result = _build_discussion_payload(
+                agent_results.get("discussion")
+            )
+            analysis_output = (
+                analysis_result.get("structured_output", {})
+                if analysis_result
+                else {}
+            )
+
+            validation_planned = any(
+                todo.get("agent") == "test-validator"
+                for todo in todos
+            )
+
+            failed_steps = dynamic_result.get("failed_steps", [])
+            test_passed = dynamic_result.get("test_passed")
+
+            no_confirmed_bugs = (
+                analysis_output.get("status") == "skipped"
+                or (
+                    analysis_output.get("status") == "success"
+                    and not analysis_output.get("confirmed_bugs", [])
+                )
+            )
+
+            has_step_failure = bool(failed_steps) or (
+                validation_planned and test_passed is not True
+            )
+
+            if no_confirmed_bugs and not has_step_failure:
+                final_status = "no_bugs_found"
+            elif has_step_failure:
+                final_status = "failed"
+            else:
+                final_status = "completed"
+
+            error = dynamic_result.get("error")
+
+            if final_status == "failed" and not error:
+                error = (
+                    "The dynamic workflow finished without "
+                    "a successful validation result."
+                )
+
+            task_store.update(
+                task_id,
+                {
+                    "status": final_status,
+                    "progress": 1.0,
+                    "plan_title": persisted_plan.get(
+                        "title",
+                        "Dynamic Agent Delegation",
+                    ),
+                    "plan": plan,
+                    "current_step": len(todos),
+                    "total_steps": len(todos),
+                    "completed_steps": dynamic_result.get(
+                        "completed_steps",
+                        [],
+                    ),
+                    "failed_steps": failed_steps,
+                    "review_result": review_result,
+                    "analysis_result": analysis_result,
+                    "fix_result": fix_result,
+                    "validation_result": validation_result,
+                    "discussion": discussion_result,
+                    "patch": dynamic_result.get("patch"),
+                    "fixed_code": dynamic_result.get("fixed_code"),
+                    "test_passed": test_passed,
+                    "error": error,
+                    "completed_at": datetime.now().isoformat(),
+                },
+            )
+            return
         final_state = await run_bugfix_graph(
             code=task["code"],
             language=task["language"],
