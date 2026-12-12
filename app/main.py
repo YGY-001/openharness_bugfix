@@ -6,6 +6,9 @@ from app.schemas import (
     UserRegisterRequest, UserRegisterResponse, UserLoginRequest, UserLoginResponse, SessionListResponse,
     TaskStatsResponse,BugTaskDetailResponse,HITLDataRequest,HITLApproveRequest
 )
+from contextlib import asynccontextmanager
+from app.delegation.agent_registry import get_agent_registry
+from app.skill_router import load_routed_skills
 from app.auth_security import hash_password, verify_password, create_access_token
 from app.task_store import TaskStore
 from app.task_runner import run_bugfix_task,task_persistence,reserve_task
@@ -13,7 +16,22 @@ from app.user_store import UserStore
 from app.auth_dependencies import get_current_user
 from app.human_in_the_loop import hitl_manager
 
-app = FastAPI(title="Bugfix Agent")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 服务启动阶段
+    registry = get_agent_registry()
+
+    await load_routed_skills(registry)
+
+    yield
+
+    # 服务关闭阶段
+
+app = FastAPI(
+    title="Bugfix Agent",
+    lifespan=lifespan,
+)
+
 task_store = TaskStore()
 user_store = UserStore()
 

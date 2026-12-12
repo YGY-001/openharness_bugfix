@@ -13,6 +13,12 @@ from collections.abc import Awaitable, Callable
 from app.human_in_the_loop import HITLEventCallback, hitl_manager
 from app.communication import AgentCommunicationBus, DiscussionProtocol
 from app.llm_client import call_llm
+from app.skill_loader import build_skill_tools, load_agent_skills
+from app.skill_router import (
+    load_routed_skills,
+    route_skill_cached,
+)
+from app.delegation.agent_definition import AgentDefinition
 
 logger = logging.getLogger("app.dynamic_pipeline")
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -249,6 +255,106 @@ async def execute_agent_plan(
 
     for agent_name in registry.agent_types:
         comm_bus.register_agent(agent_name)
+
+    routed_skills, skill_catalog = await load_routed_skills(
+        registry,
+        username=username,
+    )
+
+    # 保存所有 Agent 的名称和角色描述。
+    agent_roles = {
+        definition.name: definition.description
+        for definition in registry.list_all()
+    }
+
+    # 记录当前已经完成路由的个人技能版本。
+    routed_versions = {
+        name: skill.get("version")
+        for name, skill in skill_catalog.items()
+        if skill.get("editable", False)
+    }
+
+    async def refresh_skill_routes() -> None:
+        """检测当前任务中新建或更新的技能，并刷新路由结果。"""
+
+        for name, skill in skill_catalog.items():
+
+            # 固定技能和公共技能不参与运行时更新。
+            if not skill.get("editable", False):
+                continue
+
+            current_version = skill.get("version")
+
+            # 已经处理过相同版本，无需重复路由。
+            if (
+                name in routed_versions
+                and routed_versions[name] == current_version
+            ):
+                continue
+
+            # 根据技能元数据进行匹配。
+            matched_agents = await route_skill_cached(
+                name=name,
+                description=skill["description"],
+                tags=skill["tags"],
+                agent_roles=agent_roles,
+            )
+
+            # 清除该技能原来的分配结果。
+            for assigned_skills in routed_skills.values():
+                assigned_skills.pop(name, None)
+
+            # 将最新的技能正文分配给匹配的 Agent。
+            for agent_name in matched_agents:
+                routed_skills.setdefault(
+                    agent_name,
+                    {},
+                )[name] = skill["content"]
+
+            # 记录已经完成路由的新版本。
+            routed_versions[name] = current_version
+
+            logger.info(
+                "[SkillRouter:%s] Refreshed %s version=%s -> %s",
+                session_id,
+                name,
+                current_version,
+                matched_agents,
+            )
+    async def prepare_agent_skills(
+        definition: AgentDefinition,
+    ) -> dict[str, str]:
+        """为即将执行的 Agent 准备最新技能。"""
+
+        # 检查前面的 Agent 是否创建或更新了技能。
+        await refresh_skill_routes()
+
+        # 获取动态分配的技能。
+        dynamic_skills = routed_skills.get(
+            definition.name,
+            {},
+        )
+
+        # 获取 Agent 自身固定配置的技能。
+        fixed_skills = load_agent_skills(
+            definition.skills,
+        )
+
+        # 合并两种来源的技能。
+        skills = {
+            **dynamic_skills,
+            **fixed_skills,
+        }
+
+        logger.info(
+            "[SkillRouter:%s] Agent=%s skills=%s",
+            session_id,
+            definition.name,
+            list(skills),
+        )
+
+        return skills
+
     if test_case:
         pipeline_context["test_case"] = test_case
 
@@ -503,15 +609,24 @@ async def execute_agent_plan(
                     max_retries=max_retries,
                     retrying=False,
                 )
+            # 每次执行之前获取最新的技能。
+            agent_skills = await prepare_agent_skills(
+                definition,
+            )
             # 每次重试都新建 SubAgent，避免复用上一次的内部执行记录。
             sub_agent = SubAgent(
                 definition=definition,
                 task_prompt=task_prompt,
                 context=context,
                 llm_config=llm_config or {},
-                max_iterations=2,
+                max_iterations=4,
                 isolation=isolation,
                 parent_boundary=root_boundary,
+                extra_skills=agent_skills,
+                tools=build_skill_tools(
+                    skill_catalog,
+                    username=username,
+                ),
             )
 
             result = await sub_agent.run()
@@ -627,15 +742,22 @@ async def execute_agent_plan(
                           "test-validator_output 修改 previous_fixed_code，"
                           "逐项处理验证指出的问题，并保留已经正确的修改。"
                 )
-
+                fixer_skills = await prepare_agent_skills(
+                    fixer_definition,
+                )
                 feedback_fixer = SubAgent(
                     definition=fixer_definition,
                     task_prompt=feedback_task_prompt,
                     context=fixer_context,
                     llm_config=llm_config or {},
-                    max_iterations=2,
+                    max_iterations=4,
                     isolation=isolation,
                     parent_boundary=root_boundary,
+                    extra_skills=fixer_skills,
+                    tools=build_skill_tools(
+                        skill_catalog,
+                        username=username,
+                    ),
                 )
 
                 revised_result = await feedback_fixer.run()
@@ -690,14 +812,23 @@ async def execute_agent_plan(
                     "feedback_iteration": feedback_iteration,
                 }
 
+                validator_skills = await prepare_agent_skills(
+                    definition,
+                )
+
                 feedback_validator = SubAgent(
                     definition=definition,
                     task_prompt=task_prompt,
                     context=validator_context,
                     llm_config=llm_config or {},
-                    max_iterations=2,
+                    max_iterations=4,
                     isolation=isolation,
                     parent_boundary=root_boundary,
+                    extra_skills=validator_skills,
+                    tools=build_skill_tools(
+                        skill_catalog,
+                        username=username,
+                    ),
                 )
 
                 result = await feedback_validator.run()

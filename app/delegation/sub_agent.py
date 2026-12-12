@@ -182,7 +182,7 @@ class SubAgent:
         """反复执行 Think → Act，直到完成或达到轮数上限。"""
 
         steps: list[dict[str, Any]] = []
-        memory: list[dict[str, str]] = []
+        memory: list[str] = []
 
         # 每次任务开始时构建系统提示词和任务提示词。
         system_msg = self._build_system_message()
@@ -247,10 +247,7 @@ class SubAgent:
                     tool_result,
                     ensure_ascii=False,
                 )
-                memory.append({
-                    "role": "tool",
-                    "content": result_str,
-                })
+                memory.append(f"工具 {action} 返回：\n{result_str}")
 
                 if self.compressor:
                     self.compressor.add_message("tool", result_str)
@@ -268,38 +265,25 @@ class SubAgent:
     async def _think(
         self,
         system_msg: str,
-        memory: list[dict[str, str]],
+        memory: list[str],
         user_msg: str,
         iteration: int,
     ) -> dict[str, Any]  :
         """调用大模型，获取下一步行动决定。"""
 
+        content = user_msg
+
+        if memory:
+            observations = "\n\n".join(memory[-6:])
+            content += f"\n\n## 最近的工具结果\n{observations}"
+
+        if iteration + 1 == self.max_iterations:
+            content += "\n\n这是最后一轮，请根据已有信息使用 finalize 完成任务。"
+
         messages = [
-            {
-                "role": "system",
-                "content": system_msg,
-            }
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": content},
         ]
-
-        # 把最近的工具结果放进本轮对话上下文。
-        for entry in memory[-6:]:
-            messages.append(entry)
-
-        if iteration == 0:
-            # 第一轮提供完整任务说明。
-            messages.append({
-                "role": "user",
-                "content": user_msg,
-            })
-        else:
-            # 后续轮次让模型根据工具结果继续。
-            messages.append({
-                "role": "user",
-                "content": (
-                    "请继续执行任务。如果已完成，请使用 finalize 动作。"
-                    "使用中文回复。"
-                ),
-            })
 
         try:
             response = await self._call_llm(messages)
@@ -455,7 +439,61 @@ class SubAgent:
 
         ## 可用工具
         {tools_desc}
+        ## Skill 使用规则
 
+        1. 优先参考已经提供的技能指南。
+        2. 当前知识不足时，可以调用 list_skills 查看技能目录。
+        3. 有明确需求时，可以调用 search_skills 搜索相关技能。
+        4. 找到合适的技能后，通过 load_skill 获取完整正文。
+        5. 搜索关键词应当简短，多个关键词使用空格分隔。
+        6. 如果已有信息足够，可以直接完成任务。
+        7. 每一轮只能选择一个 action。
+        8. 如果发现值得沉淀的通用经验，可以调用recommend_skill_action 工具。
+        9. problem 参数应提取 2 到 5 个有代表性的关键词，使用空格分隔。
+        10. 如果返回 update，先使用 load_skill 阅读目标技能，判断已有内容是否足够，或需要补充哪些经验。
+        11. 如果 recommend_skill_action 返回 create，
+            可以调用 create_skill 创建新的技能。
+
+        12. 如果返回 ambiguous，先阅读候选技能进一步判断。
+
+        13. 创建技能时必须提供：
+            - problem：推荐工具使用的问题关键词
+            - name：英文小写短横线格式的技能名称
+            - description：一句话描述技能用途
+            - body：Markdown 格式的通用工作指南
+            - tags：相关标签列表
+
+        14. 只有可复用的通用经验才值得创建技能。
+            不要保存用户原始代码、个人信息、密钥或当前任务的私有数据。
+
+        15. 不要为了创建技能而创建技能。
+            skill 的创建应当服务于后续类似问题的解决。
+
+        16. 只有 create_skill 返回 success=true 时，
+            才能报告技能创建成功。
+        17. 当 recommend_skill_action 返回 update 时，
+            必须先调用 load_skill 阅读目标技能的完整正文。
+
+        18. 如果已有技能缺少当前发现的通用经验，
+            可以调用 update_skill 补充知识。
+
+        19. 调用 update_skill 时需要提供以下参数：
+            - problem：与推荐工具一致的问题关键词
+            - name：推荐结果中的 target_skill
+            - addition：需要追加的 Markdown 格式通用经验
+
+        20. 如果已有技能已经包含相关知识，不要重复更新。
+
+        21. 不允许更新 editable=false 的技能。
+
+        22. 更新技能时不要保存用户原始代码、个人信息、
+            密钥或当前任务的私有数据。
+
+        23. 只有 update_skill 返回 success=true 时，
+            才能报告技能更新成功。
+
+        24. 优先完成当前 Bug 修复任务。
+            如果剩余迭代次数不足，可以跳过技能更新。
         ## 输出格式要求
         你必须以JSON格式输出每一步的决策:
 
