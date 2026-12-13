@@ -22,6 +22,7 @@ from app.delegation.sub_agent import (
     SubAgent,
     SubAgentResult,
 )
+from app.context_compressor import ContextCompressor
 
 logger = logging.getLogger("app.dynamic_pipeline")
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -365,6 +366,11 @@ async def execute_agent_plan(
 
     is_resuming = resume_state is not None
     resume_state = resume_state or {}
+    # 同一任务内共享摘要缓存。
+    # 恢复任务时加载检查点中的缓存。
+    summary_cache: dict[str, str] = dict(
+        resume_state.get("summary_cache") or {}
+    )
 
     # 恢复已有执行轨迹，新任务则创建空列表。
     trajectory: list[dict[str, Any]] = list(
@@ -374,6 +380,7 @@ async def execute_agent_plan(
     def record_attempt(
         result: SubAgentResult,
         phase: str,
+        compression: dict[str, int],
     ) -> None:
         """记录一次子 Agent 的实际执行情况。"""
 
@@ -385,6 +392,8 @@ async def execute_agent_plan(
             "phase": phase,
 
             "success": result.success,
+
+            "compression": dict(compression),
 
             "test_passed": (
                 result.structured_output or {}
@@ -497,6 +506,7 @@ async def execute_agent_plan(
                 "failed_steps": list(failed_steps),
                 "trajectory": list(trajectory),
                 "results": dict(results),
+                "summary_cache": dict(summary_cache),
             },
         )
 
@@ -661,6 +671,9 @@ async def execute_agent_plan(
                 context=context,
                 llm_config=llm_config or {},
                 max_iterations=4,
+                compressor=ContextCompressor(
+                    summary_cache=summary_cache,
+                ),
                 isolation=isolation,
                 parent_boundary=root_boundary,
                 extra_skills=agent_skills,
@@ -675,10 +688,15 @@ async def execute_agent_plan(
             record_attempt(
                 result,
                 phase="retry" if retry_count else "initial",
+                compression=sub_agent.compressor.stats,
             )
 
             # Agent 成功，或重试次数已用完，就结束本步骤。
-            if result.success or retry_count >= max_retries:
+            if (
+                result.success
+                or not result.retryable
+                or retry_count >= max_retries
+            ):
                 break
 
             # 这次失败，但还有重试机会。
@@ -797,6 +815,9 @@ async def execute_agent_plan(
                     context=fixer_context,
                     llm_config=llm_config or {},
                     max_iterations=4,
+                    compressor=ContextCompressor(
+                        summary_cache=summary_cache,
+                    ),
                     isolation=isolation,
                     parent_boundary=root_boundary,
                     extra_skills=fixer_skills,
@@ -811,6 +832,7 @@ async def execute_agent_plan(
                 record_attempt(
                     revised_result,
                     phase="feedback_fix",
+                    compression=feedback_fixer.compressor.stats,
                 )
 
                 revised_result_data = _serialize_subagent_result(revised_result)
@@ -874,6 +896,9 @@ async def execute_agent_plan(
                     context=validator_context,
                     llm_config=llm_config or {},
                     max_iterations=4,
+                    compressor=ContextCompressor(
+                        summary_cache=summary_cache,
+                    ),
                     isolation=isolation,
                     parent_boundary=root_boundary,
                     extra_skills=validator_skills,
@@ -887,6 +912,7 @@ async def execute_agent_plan(
                 record_attempt(
                     result,
                     phase="feedback_validate",
+                    compression=feedback_fixer.compressor.stats,
                 )
 
                 result_data = _serialize_subagent_result(result)

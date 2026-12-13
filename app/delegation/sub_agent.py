@@ -11,7 +11,10 @@ from app.delegation.agent_definition import AgentDefinition
 import httpx
 import asyncio
 from app.llm_client import get_api_config
-
+from app.context_compressor import (
+    ContextCompressor,
+    ContextBudgetError,
+)
 logger = logging.getLogger("delegation.sub_agent")
 
 _SYNTHESIS_FIELD_TYPES = {
@@ -35,6 +38,7 @@ class SubAgentResult:
     start_time: float
     end_time: float
     error: str | None = None
+    retryable: bool = True
 
     @property
     def duration(self) -> float:
@@ -59,7 +63,7 @@ class SubAgent:
         llm_config: dict[str, Any] | None = None,
         max_iterations: int = 3,
         tools: dict[str, Any] | None = None,
-        compressor: Any = None,
+        compressor: ContextCompressor | None = None,
         isolation: ContextIsolation | None = None,
         parent_boundary: ContextBoundary | None = None,
         extra_skills: dict[str, str] | None = None,
@@ -70,7 +74,11 @@ class SubAgent:
         self.llm_config = llm_config or {}
         self.max_iterations = max_iterations
         self.tools = tools or {}
-        self.compressor = compressor
+        self.compressor = (
+            compressor
+            if compressor is not None
+            else ContextCompressor()
+        )
         self.isolation = isolation
         self.parent_boundary = parent_boundary
         self.extra_skills = extra_skills or {}
@@ -178,6 +186,10 @@ class SubAgent:
                 start_time=start,
                 end_time=end,
                 error=str(exc),
+                retryable=not isinstance(
+                    exc,
+                    ContextBudgetError,
+                ),
             )
     async def _run_react_loop(self) -> list[dict[str, Any]]:
         """反复执行 Think → Act，直到完成或达到轮数上限。"""
@@ -197,14 +209,7 @@ class SubAgent:
                 self.max_iterations,
             )
 
-            # 如果对话上下文太长，先尝试压缩。
-            if self.compressor and self.compressor.needs_compression:
-                await self.compressor.compress()
-                logger.debug(
-                    "[SubAgent:%s] Context compressed: %s",
-                    self._task_id,
-                    self.compressor.stats,
-                )
+
 
             # Think：让模型决定下一步行动。
             think_result = await self._think(
@@ -252,8 +257,6 @@ class SubAgent:
                 )
                 memory.append(f"工具 {action} 返回：\n{result_str}")
 
-                if self.compressor:
-                    self.compressor.add_message("tool", result_str)
 
             # Act：observe 表示记录模型提供的观察结果。
             elif action == "observe":
@@ -274,19 +277,22 @@ class SubAgent:
     ) -> dict[str, Any]  :
         """调用大模型，获取下一步行动决定。"""
 
-        content = user_msg
-
-        if memory:
-            observations = "\n\n".join(memory[-6:])
-            content += f"\n\n## 最近的工具结果\n{observations}"
+        suffix = ""
 
         if iteration + 1 == self.max_iterations:
-            content += "\n\n这是最后一轮，请根据已有信息使用 finalize 完成任务。"
+            suffix = (
+                "\n\n这是最后一轮，请根据已有信息"
+                "使用 finalize 完成任务。"
+            )
 
-        messages = [
-            {"role": "system", "content": system_msg},
-            {"role": "user", "content": content},
-        ]
+        messages = await self.compressor.build_messages(
+            system=system_msg,
+            user=user_msg,
+            history=memory,
+            heading="\n\n## 最近的工具结果\n",
+            suffix=suffix,
+            llm=self._call_llm,
+        )
 
         try:
             response = await self._call_llm(messages)
@@ -369,7 +375,7 @@ class SubAgent:
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "max_tokens": 4000,
+            "max_tokens": self.compressor.reserved_output_tokens,
             "temperature": 0.3,
         }
 
@@ -589,28 +595,42 @@ class SubAgent:
         if not steps:
             return "No steps executed.", {}
 
-        steps_summary = json.dumps(
-            steps,
+        system = self._build_synthesize_system()
+
+        user = (
+                f"任务：{self.task_prompt}\n\n"
+                "上下文（包括源代码、期望行为和前序 Agent 结果）：\n"
+                + json.dumps(
+            self.context,
             ensure_ascii=False,
-            indent=2,
+        )
         )
 
-        messages = [
-            {
-                "role": "system",
-                "content": self._build_synthesize_system(),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"任务：{self.task_prompt}\n\n"
-                    "上下文（包括源代码、期望行为和前序 Agent 结果）：\n"
-                    f"{json.dumps(self.context, ensure_ascii=False, indent=2)}\n\n"
-                    f"执行步骤:\n{steps_summary}\n\n"
-                    "请结合任务上下文和执行步骤，按指定格式生成最终结果。"
-                ),
-            },
+        # 将每个执行步骤单独转换为字符串。
+        history = [
+            json.dumps(
+                step,
+                ensure_ascii=False,
+            )
+            for step in steps
         ]
+
+        async def make_messages(tail=None):
+
+            return await self.compressor.build_messages(
+                system=system,
+                user=user,
+                history=history,
+                heading="\n\n## 执行步骤\n",
+                suffix=(
+                    "\n\n请结合任务上下文和执行步骤，"
+                    "按指定格式生成最终结果。"
+                ),
+                tail=tail,
+                llm=self._call_llm,
+            )
+
+        messages = await make_messages()
 
         try:
             response = await self._call_llm(messages)
@@ -623,7 +643,7 @@ class SubAgent:
                     self._task_id,
                     exc,
                 )
-                messages.extend([
+                messages=await make_messages([
                     {"role": "assistant", "content": response},
                     {
                         "role": "user",

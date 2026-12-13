@@ -144,6 +144,10 @@ class TrajectoryAttempt(BaseModel):
     tool_calls: list[str] = Field(
         default_factory=list
     )
+    compression: dict[str, int] = Field(
+        default_factory=dict
+    )
+
 #单个任务的统计结果
 class TrajectoryStats(BaseModel):
     attempt_count: int
