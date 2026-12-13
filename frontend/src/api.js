@@ -34,8 +34,14 @@ async function request(method, path, body = null) {
     }
 
   if (!response.ok) {
-    throw new Error(data?.detail || `HTTP ${response.status}`)
-  }
+      const error = new Error(
+        data?.detail || `HTTP ${response.status}`
+      )
+
+      error.status = response.status
+
+      throw error
+    }
 
   return data
 }
@@ -120,4 +126,14 @@ export function submitHITLData(taskId, requestId, answer) {
     request_id: requestId,
     answer,
   })
+}
+
+export function getTaskTrajectory(taskId) {
+  return request(
+    "GET",
+    `/bug/task/${encodeURIComponent(taskId)}/trajectory`
+  )
+}
+export function getTrajectoryStats() {
+  return request("GET", "/stats/trajectories")
 }

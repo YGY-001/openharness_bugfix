@@ -2,7 +2,6 @@ import logging
 from typing import Any
 from app.context_isolation import ContextIsolation
 from app.delegation.agent_registry import AgentRegistry
-from app.delegation.sub_agent import SubAgent
 from app.dynamic_agent_planner import (
     _build_todo_items,
     _plan_agents,
@@ -19,6 +18,10 @@ from app.skill_router import (
     route_skill_cached,
 )
 from app.delegation.agent_definition import AgentDefinition
+from app.delegation.sub_agent import (
+    SubAgent,
+    SubAgentResult,
+)
 
 logger = logging.getLogger("app.dynamic_pipeline")
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -362,6 +365,42 @@ async def execute_agent_plan(
 
     is_resuming = resume_state is not None
     resume_state = resume_state or {}
+
+    # 恢复已有执行轨迹，新任务则创建空列表。
+    trajectory: list[dict[str, Any]] = list(
+        resume_state.get("trajectory") or []
+    )
+
+    def record_attempt(
+        result: SubAgentResult,
+        phase: str,
+    ) -> None:
+        """记录一次子 Agent 的实际执行情况。"""
+
+        trajectory.append({
+            "agent": result.agent_type,
+
+            "run_id": result.task_id,
+
+            "phase": phase,
+
+            "success": result.success,
+
+            "test_passed": (
+                result.structured_output or {}
+            ).get("test_passed"),
+
+            "duration": round(result.duration, 3),
+            "tool_calls": [
+                step["action"]
+                for step in result.steps
+                if step.get("tool_called")
+            ],
+            "actions": [
+                step.get("action", "unknown")
+                for step in result.steps
+            ],
+        })
     feedback_iteration = int(
         resume_state.get("feedback_iteration", 0)
     )
@@ -428,6 +467,7 @@ async def execute_agent_plan(
             "retry_count": retry_count,
             "max_retries": max_retries,
             "retrying": retrying,
+            "trajectory": list(trajectory),
         }
 
         try:
@@ -455,6 +495,7 @@ async def execute_agent_plan(
                 "max_feedback_iterations": max_feedback_iterations,
                 "completed_steps": list(completed_steps),
                 "failed_steps": list(failed_steps),
+                "trajectory": list(trajectory),
                 "results": dict(results),
             },
         )
@@ -631,6 +672,11 @@ async def execute_agent_plan(
 
             result = await sub_agent.run()
 
+            record_attempt(
+                result,
+                phase="retry" if retry_count else "initial",
+            )
+
             # Agent 成功，或重试次数已用完，就结束本步骤。
             if result.success or retry_count >= max_retries:
                 break
@@ -761,6 +807,12 @@ async def execute_agent_plan(
                 )
 
                 revised_result = await feedback_fixer.run()
+
+                record_attempt(
+                    revised_result,
+                    phase="feedback_fix",
+                )
+
                 revised_result_data = _serialize_subagent_result(revised_result)
 
                 if not revised_result.success:
@@ -832,6 +884,11 @@ async def execute_agent_plan(
                 )
 
                 result = await feedback_validator.run()
+                record_attempt(
+                    result,
+                    phase="feedback_validate",
+                )
+
                 result_data = _serialize_subagent_result(result)
                 results["test-validator"] = result_data
 
@@ -888,6 +945,7 @@ async def execute_agent_plan(
     return {
         "plan_id": persisted_plan.plan_id,
         "agent_plan": agent_plan,
+        "trajectory": trajectory,
         "results": results,
         "completed_steps": completed_steps,
         "failed_steps": failed_steps,
@@ -1006,6 +1064,7 @@ async def run_dynamic_pipeline(
     # 保存一份轻量的会话状态快照，供后续恢复或查看。
     state_snapshot = {
         "session_id": session_id,
+        "trajectory": execution["trajectory"],
         "description": description,
         "code": code[:1000],
         "language": language,
@@ -1052,6 +1111,7 @@ async def run_dynamic_pipeline(
         "done": True,
         "current_step": len(agent_plan),
         "agent_plan": agent_plan,
+        "trajectory": execution["trajectory"],
         "test_case": test_case,
         "mode": mode,
         "max_feedback_iterations":max_feedback_iterations,

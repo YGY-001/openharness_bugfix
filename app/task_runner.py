@@ -9,8 +9,13 @@ from app.context_isolation import create_context_isolation
 from app.delegation.agent_registry import get_agent_registry
 from app.dynamic_pipeline import run_dynamic_pipeline
 import json
+import asyncio
+
+from app.trajectory_store import TrajectoryStore
+
 logger = logging.getLogger(__name__)
 task_persistence = TaskPersistence()
+trajectory_store = TrajectoryStore()
 # 当前活跃的task 避免同一会话重复排入后台
 _active_task_ids: set[str] = set()
 
@@ -398,6 +403,32 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
                     "completed_at": datetime.now().isoformat(),
                 },
             )
+            # 保存完整执行轨迹。
+            try:
+                path = await asyncio.to_thread(
+                    trajectory_store.save_task_trajectory,
+
+                    task_id=task_id,
+
+                    session_id=task["session_id"],
+
+                    status=final_status,
+
+                    trajectory=dynamic_result["trajectory"],
+
+                    username=task["username"],
+                )
+
+                logger.info(
+                    "Saved trajectory to %s",
+                    path,
+                )
+
+            except Exception:
+                logger.exception(
+                    "Failed to save trajectory for %s",
+                    task_id,
+                )
             return
         final_state = await run_bugfix_graph(
             code=task["code"],

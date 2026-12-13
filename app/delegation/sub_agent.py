@@ -89,6 +89,7 @@ class SubAgent:
 
     async def run(self) -> SubAgentResult:
         """执行子 Agent 任务并返回结果。"""
+        self._steps = []
 
         start = time.time()
 
@@ -181,7 +182,7 @@ class SubAgent:
     async def _run_react_loop(self) -> list[dict[str, Any]]:
         """反复执行 Think → Act，直到完成或达到轮数上限。"""
 
-        steps: list[dict[str, Any]] = []
+        steps = self._steps
         memory: list[str] = []
 
         # 每次任务开始时构建系统提示词和任务提示词。
@@ -236,6 +237,8 @@ class SubAgent:
 
             # Act：执行名称匹配的工具。
             elif action in self.tools:
+                step["tool_called"] = True
+
                 tool_result = await self._call_tool(
                     action,
                     think_result.get("action_input", {}),

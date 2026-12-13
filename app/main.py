@@ -4,14 +4,21 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks,Query,Depends
 from app.schemas import (
     BugSubmitRequest, BugSubmitAccepted , ResumeRequest, BugTaskListResponse,
     UserRegisterRequest, UserRegisterResponse, UserLoginRequest, UserLoginResponse, SessionListResponse,
-    TaskStatsResponse,BugTaskDetailResponse,HITLDataRequest,HITLApproveRequest
+    TaskStatsResponse,BugTaskDetailResponse,HITLDataRequest,HITLApproveRequest,
+    TrajectoryResponse,TrajectorySummary,
 )
 from contextlib import asynccontextmanager
 from app.delegation.agent_registry import get_agent_registry
 from app.skill_router import load_routed_skills
 from app.auth_security import hash_password, verify_password, create_access_token
 from app.task_store import TaskStore
-from app.task_runner import run_bugfix_task,task_persistence,reserve_task
+from app.task_runner import (
+    run_bugfix_task,
+    task_persistence,
+    reserve_task,
+    trajectory_store,
+
+)
 from app.user_store import UserStore
 from app.auth_dependencies import get_current_user
 from app.human_in_the_loop import hitl_manager
@@ -479,3 +486,37 @@ def get_task_stats(
     return {
         "tasks": task_store.get_task_stats(username),
     }
+
+@app.get(
+    "/api/bug/task/{task_id}/trajectory",
+    response_model=TrajectoryResponse,
+)
+def get_task_trajectory(
+    task_id: str,
+    username: str = Depends(get_current_user),
+):
+    """查询当前用户指定任务的执行轨迹。"""
+
+    record = trajectory_store.get_trajectory(
+        username,
+        task_id,
+    )
+
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Trajectory not found",
+        )
+
+    return record
+
+@app.get(
+    "/api/stats/trajectories",
+    response_model=TrajectorySummary,
+)
+def get_trajectory_stats(
+    username: str = Depends(get_current_user),
+):
+    """获取当前用户的历史执行统计。"""
+
+    return trajectory_store.get_stats(username)

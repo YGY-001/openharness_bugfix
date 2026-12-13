@@ -7,6 +7,7 @@ import {
 import PipelineProgress from "../components/PipelineProgress"
 import ResultsPanel from "../components/ResultsPanel"
 import { useNavigate, useParams } from "react-router-dom"
+import TrajectoryPanel from "../components/TrajectoryPanel"
 
 const modeLabels = {
   auto: "自动规划",
@@ -321,7 +322,14 @@ async function handleSubmitApproval(decision) {
           <PipelineProgress task={task} />
         </section>
 
-      <ResultsPanel task={task} />
+        {["completed", "failed", "no_bugs_found"].includes(task.status) && (
+          <TrajectoryPanel
+            key={task.task_id}
+            taskId={task.task_id}
+          />
+        )}
+
+       <ResultsPanel task={task} />
 
 
 

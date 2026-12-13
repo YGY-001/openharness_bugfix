@@ -5,6 +5,7 @@ import SessionPanel from "../components/SessionPanel"
 import TaskHistory from "../components/TaskHistory"
 import StatsCards from "../components/StatsCards"
 import { useNavigate } from "react-router-dom"
+import TrajectoryStatsPanel from "../components/TrajectoryStatsPanel"
 
 export default function Dashboard({ username, onLogout }) {
     const navigate = useNavigate()
@@ -150,6 +151,7 @@ export default function Dashboard({ username, onLogout }) {
           onStatusChange={setTaskStatus}
           onOpenTask={openTask}
       />
+      <TrajectoryStatsPanel />
       <SessionPanel
           refreshKey={refreshKey}
           onOpenTask={openTask}

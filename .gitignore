@@ -4,7 +4,7 @@ __pycache__/
 .idea/
 .pytest_cache/
 data/task_persistence/
-
+data/trajectories/
 # Environment files
 .env
 .env.*

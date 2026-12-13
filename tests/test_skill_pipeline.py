@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
-
+from app.trajectory_store import TrajectoryStore
 from app import dynamic_pipeline as pipe
 from app import skill_router, skill_store
 from app.delegation.sub_agent import SubAgent
@@ -172,6 +172,148 @@ async def test_skill_pipeline():
 
         # 验证所有 Agent 均执行成功。
         assert result["completed_steps"] == agents, result
+        # 验证执行轨迹。
+        trajectory = result["trajectory"]
+
+        assert len(trajectory) == 3
+
+        assert trajectory[0]["agent"] == "code-reviewer"
+
+        assert trajectory[0]["actions"] == [
+            "create_skill",
+            "finalize",
+        ]
+
+        assert trajectory[1]["agent"] == "code-fixer"
+
+        assert trajectory[1]["actions"] == [
+            "load_skill",
+            "update_skill",
+            "finalize",
+        ]
+
+        assert trajectory[2]["agent"] == "test-validator"
+
+        assert trajectory[2]["actions"] == [
+            "finalize",
+        ]
+        # 验证轨迹持久化。
+        store = TrajectoryStore(
+            storage_dir=Path(tmp) / "trajectories"
+        )
+
+        path = store.save_task_trajectory(
+            task_id="task_test_001",
+            session_id="test-session",
+            status="completed",
+            trajectory=trajectory,
+            username="alice",
+        )
+
+        # 验证文件创建成功。
+        assert path.exists()
+
+        # 从磁盘重新读取。
+        saved_data = json.loads(
+            path.read_text(encoding="utf-8")
+        )
+
+        stats = saved_data["stats"]
+
+        # 验证 Agent 执行次数。
+        assert stats["attempt_count"] == 3
+
+        assert stats["agent_counts"] == {
+            "code-reviewer": 1,
+            "code-fixer": 1,
+            "test-validator": 1,
+        }
+
+        # 验证实际工具调用次数。
+        assert stats["tool_count"] == 3
+
+        assert stats["tool_counts"] == {
+            "create_skill": 1,
+            "load_skill": 1,
+            "update_skill": 1,
+        }
+
+        # 本次测试没有触发重试。
+        assert stats["retry_count"] == 0
+
+        # 验证持久化前后的轨迹一致。
+        assert saved_data["trajectory"] == trajectory
+        # 测试当前用户能够查询自己的轨迹。
+        record = store.get_trajectory(
+            "alice",
+            "task_test_001",
+        )
+
+        assert record is not None
+        assert record.task_id == "task_test_001"
+        assert record.stats.tool_count == 3
+
+        # 测试其他用户无法查询 Alice 的轨迹。
+        other_record = store.get_trajectory(
+            "bob",
+            "task_test_001",
+        )
+
+        assert other_record is None
+
+        # 测试没有历史任务时的统计结果。
+        empty_stats = store.get_stats("bob")
+
+        assert empty_stats["task_count"] == 0
+        assert empty_stats["attempt_count"] == 0
+
+        # 再保存一个任务，测试跨任务统计。
+        store.save_task_trajectory(
+            task_id="task_test_002",
+            session_id="test-session-2",
+            status="failed",
+            trajectory=trajectory,
+            username="alice",
+        )
+
+        summary = store.get_stats("alice")
+
+        assert summary["task_count"] == 2
+
+        assert summary["attempt_count"] == 6
+
+        assert summary["tool_count"] == 6
+
+        assert summary["status_counts"] == {
+            "completed": 1,
+            "failed": 1,
+        }
+
+        print(
+            json.dumps(
+                summary,
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+
+        print("PASS: Trajectory query and statistics")
+
+        print(
+            json.dumps(
+                stats,
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+
+        print(
+            json.dumps(
+                trajectory,
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
 
         # 提取每次调用大模型时的系统提示词。
         prompts = [

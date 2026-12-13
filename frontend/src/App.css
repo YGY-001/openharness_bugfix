@@ -758,3 +758,164 @@
     width: 100%;
   }
 }
+/* Agent 执行轨迹 */
+.trace-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid #263248;
+  border-radius: 10px;
+  background: #0b1120;
+}
+
+.trace-number {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: #93c5fd;
+  background: #172c50;
+  font-weight: 700;
+}
+
+.trace-body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  color: #9ca3af;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.trace-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.trace-line strong {
+  color: #f9fafb;
+  font-size: 16px;
+}
+
+.trace-ok {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #123222;
+  color: #86efac;
+  font-size: 12px;
+}
+
+.trace-bad {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #3b1720;
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+.trace-time {
+  margin-left: auto;
+  color: #93c5fd;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 600px) {
+  .trace-row {
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .trace-line {
+    gap: 8px;
+  }
+
+  .trace-time {
+    margin-left: 0;
+  }
+}
+/* 历史运行统计 */
+
+.usage-header,
+.usage-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usage-header h2 {
+  margin: 0;
+}
+
+.usage-panel .stats-grid {
+  margin: 20px 0;
+}
+
+.usage-panel .stat-card {
+  background: #0b1120;
+}
+
+.usage-panel .stat-card strong {
+  font-size: 21px;
+}
+
+.usage-panel button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* 两个图表并排显示 */
+
+.usage-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px;
+}
+
+/* 每条统计记录 */
+
+.usage-row {
+  margin-top: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+/* 条形图背景 */
+
+.usage-track {
+  flex-basis: 100%;
+  background: #263248;
+  height: 7px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* Agent 条形图使用蓝色 */
+
+.usage-track > div {
+  height: 100%;
+  background: #60a5fa;
+}
+
+/* 工具条形图使用绿色 */
+
+.usage-charts > div:last-child .usage-track > div {
+  background: #34d399;
+}
+
+/* 小屏幕改为上下排列 */
+
+@media (max-width: 700px) {
+  .usage-charts {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}

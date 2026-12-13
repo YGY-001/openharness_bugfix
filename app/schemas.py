@@ -127,3 +127,52 @@ class TaskCounts(BaseModel):
 
 class TaskStatsResponse(BaseModel):
     tasks: TaskCounts
+
+#单次Agent执行记录
+class TrajectoryAttempt(BaseModel):
+    agent: str
+    run_id: str
+    phase: str
+    success: bool
+
+    test_passed: bool | None = None
+
+    duration: float
+
+    actions: list[str]
+
+    tool_calls: list[str] = Field(
+        default_factory=list
+    )
+#单个任务的统计结果
+class TrajectoryStats(BaseModel):
+    attempt_count: int
+
+    agent_counts: dict[str, int]
+
+    retry_count: int
+
+    tool_count: int
+
+    tool_counts: dict[str, int]
+
+    agent_seconds: float
+
+#单个任务的完整轨迹
+class TrajectoryResponse(BaseModel):
+    task_id: str
+    session_id: str
+    status: str
+    saved_at: str
+
+    stats: TrajectoryStats
+
+    trajectory: list[TrajectoryAttempt]
+
+#多个任务的汇总统计
+class TrajectorySummary(TrajectoryStats):
+    task_count: int
+
+    status_counts: dict[str, int]
+
+    avg_attempt_seconds: float
