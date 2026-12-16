@@ -37,6 +37,10 @@ class ContextCompressor:
             reserved_output_tokens: int = 4000,
             safety_margin: int = 256,
             summary_cache: dict[str, str] | None = None,
+            on_summary_saved: Callable[
+                [dict[str, str]],
+                Awaitable[None],
+            ] | None = None,
     ):
 
         if reserved_output_tokens <= 0 or safety_margin < 0:
@@ -63,6 +67,7 @@ class ContextCompressor:
             )
 
         self.max_tool_tokens = max_tool_tokens
+        self.on_summary_saved = on_summary_saved
         # 当前任务共享的摘要缓存。
         self.summary_cache = (
             summary_cache
@@ -412,6 +417,12 @@ class ContextCompressor:
 
             # 保存有效摘要。
             self.summary_cache[key] = summary
+
+            # 将最新摘要缓存同步到短期记忆。
+            if self.on_summary_saved is not None:
+                await self.on_summary_saved(
+                    dict(self.summary_cache)
+                )
 
         return combined
 

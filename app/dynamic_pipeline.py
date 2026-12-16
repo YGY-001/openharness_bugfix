@@ -23,10 +23,23 @@ from app.delegation.sub_agent import (
     SubAgentResult,
 )
 from app.context_compressor import ContextCompressor
+from app.hierarchical_memory import HierarchicalMemory
+from pathlib import Path
+
+from app.backends.local import LocalFSBackend
+from app.backends.composite import CompositeBackend
 
 logger = logging.getLogger("app.dynamic_pipeline")
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+workspace = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "workspace"
+)
 
+vfs = CompositeBackend(
+    default=LocalFSBackend(root=workspace),
+)
 
 def _serialize_subagent_result(result: Any) -> dict[str, Any]:
     return {
@@ -172,8 +185,8 @@ async def _approve_agent_step(
     task_prompt: str,
     step_index: int,
     on_hitl_event: HITLEventCallback | None,
-) -> tuple[bool, str | None]:
-    """如果当前 Agent 步骤需要审批，就等待审批结果。"""
+) -> tuple[bool, str | None, str | None]:
+    """等待审批决定，并返回用户修改后的问题描述。"""
 
     agent_to_step_type = {
         "code-reviewer": "review",
@@ -182,32 +195,47 @@ async def _approve_agent_step(
         "test-validator": "validate",
     }
 
-    step_type = agent_to_step_type.get(agent_name, agent_name)
+    step_type = agent_to_step_type.get(
+        agent_name,
+        agent_name,
+    )
 
+    # 当前 Agent 不需要审批。
     if not hitl_manager.should_interrupt_node(step_type):
-        return True, None
+        return True, None, None
 
     if on_hitl_event is None:
-        return False, "HITL approval is required, but no event callback was provided."
+        return (
+            False,
+            "HITL approval is required, but no event callback was provided.",
+            None,
+        )
 
     decision = None
 
+    new_description = None
+
     async for event in hitl_manager.approval_interrupt(
         action=step_type,
+
         detail={
             "agent": agent_name,
             "task": task_prompt,
             "step_index": step_index,
         },
+
         severity="HIGH",
+
         current_state={
             "session_id": session_id,
             "step_index": step_index,
         },
     ):
-        # 把“正在等待审批”和“审批结果”通知调用方。
+
+        # 通知 TaskRunner 更新审批状态。
         await on_hitl_event(event)
 
+        # 记录审批决定。
         if event.event_type in {
             "approved",
             "rejected",
@@ -216,12 +244,35 @@ async def _approve_agent_step(
         }:
             decision = event.event_type
 
-    if decision == "approved":
-        return True, None
+        # 提取用户修改的问题描述。
+        if (
+            event.event_type == "modified"
+            and event.response is not None
+        ):
+            new_description = (
+                event.response.modifications.get(
+                    "description"
+                )
+            )
 
-    return False, (
-        f"approval_{decision or 'missing'}: "
-        f"Agent step was not approved: {agent_name}"
+    # 普通批准。
+    if decision == "approved":
+        return True, None, None
+
+    # 修改后批准。
+    if (
+        decision == "modified"
+        and agent_name == "code-fixer"
+        and isinstance(new_description, str)
+        and 1 <= len(new_description.strip()) <= 10000
+    ):
+        return True, None, new_description.strip()
+
+    # 拒绝、超时或者无效的修改。
+    return (
+        False,
+        f"approval_{decision or 'missing'}: {agent_name}",
+        None,
     )
 async def execute_agent_plan(
     session_id: str,
@@ -240,6 +291,7 @@ async def execute_agent_plan(
     resume_state: dict[str, Any] | None = None,
     on_progress: ProgressCallback | None = None,
     on_hitl_event: HITLEventCallback | None = None,
+    code_path: str = "",
 ) -> dict[str, Any]:
     """依次运行计划中的 SubAgent，并更新持久化待办状态。"""
 
@@ -248,12 +300,14 @@ async def execute_agent_plan(
     )
     isolation.add_fact(root_boundary, "description", description)
     isolation.add_fact(root_boundary, "language", language)
+    isolation.add_fact(root_boundary, "code_path", code_path)
 
     # 下游 Agent 会通过这个字典接收代码和前序 Agent 的报告。
     pipeline_context: dict[str, Any] = {
         "code": code,
         "language": language,
         "description": description,
+        "file_path": code_path,
     }
     comm_bus = AgentCommunicationBus()
 
@@ -366,11 +420,51 @@ async def execute_agent_plan(
 
     is_resuming = resume_state is not None
     resume_state = resume_state or {}
+    # 记录审批阶段是否修改过问题描述。
+    description_changed = resume_state.get(
+        "description_changed",
+        False,
+    )
     # 同一任务内共享摘要缓存。
     # 恢复任务时加载检查点中的缓存。
     summary_cache: dict[str, str] = dict(
         resume_state.get("summary_cache") or {}
     )
+    # 初始化当前任务的分层记忆管理器。
+    memory = None
+
+    if username:
+
+        client = await task_persistence.get_redis_client()
+
+        if client is not None:
+            memory = HierarchicalMemory(
+                client=client,
+                username=username,
+                session_id=session_id,
+                plan_id=persisted_plan.plan_id,
+                language=language,
+                code=code,
+                test_case=test_case,
+            )
+
+    # 恢复短期摘要记忆。
+    if is_resuming and memory is not None:
+        summary_cache = await memory.restore_summaries(
+            summary_cache
+        )
+
+    # 为每一个子 Agent 创建独立的压缩器。
+    def make_compressor() -> ContextCompressor:
+
+        return ContextCompressor(
+            summary_cache=summary_cache,
+            on_summary_saved=(
+                memory.short.save
+                if memory is not None
+                else None
+            ),
+        )
 
     # 恢复已有执行轨迹，新任务则创建空列表。
     trajectory: list[dict[str, Any]] = list(
@@ -461,6 +555,7 @@ async def execute_agent_plan(
         )
 
         progress_state = {
+            "description": description,
             "plan_id": persisted_plan.plan_id,
             "plan": [
                 f"{step['agent']}: {step['title']}"
@@ -496,8 +591,10 @@ async def execute_agent_plan(
                 "plan_id": persisted_plan.plan_id,
                 "agent_plan": agent_plan,
                 "code": code,
+                "code_path": code_path,
                 "language": language,
                 "description": description,
+                "description_changed": description_changed,
                 "test_case": test_case,
                 "mode": mode,
                 "feedback_iteration": feedback_iteration,
@@ -610,12 +707,14 @@ async def execute_agent_plan(
 
                 if discussion_result is not None:
                     results["discussion"] = discussion_result
-        approved, approval_error = await _approve_agent_step(
-            session_id=session_id,
-            agent_name=agent_name,
-            task_prompt=task_prompt,
-            step_index=index,
-            on_hitl_event=on_hitl_event,
+        approved, approval_error, new_description = (
+            await _approve_agent_step(
+                session_id=session_id,
+                agent_name=agent_name,
+                task_prompt=task_prompt,
+                step_index=index,
+                on_hitl_event=on_hitl_event,
+            )
         )
 
         if not approved:
@@ -640,12 +739,65 @@ async def execute_agent_plan(
             await notify_progress(current_step=index + 1)
             await save_dynamic_checkpoint(current_step=index + 1)
             continue
+        # 用户修改了问题描述并批准执行。
+        if new_description is not None:
 
+            # 更新流水线当前使用的问题描述。
+            description = new_description
+
+            # 标记本次任务发生了描述修改。
+            description_changed = True
+
+            # 更新后续 Agent 的共享上下文。
+            pipeline_context["description"] = description
+
+            # 更新上下文隔离系统中的事实。
+            isolation.add_fact(
+                root_boundary,
+                "description",
+                description,
+            )
+
+            # 保存最新检查点。
+            await save_dynamic_checkpoint(
+                current_step=index
+            )
+
+            # 将修改后的描述同步给 TaskRunner。
+            await notify_progress(
+                current_step=index,
+                current_agent=agent_name,
+            )
+
+        # 提醒后续 Agent，之前的分析结果基于旧描述。
+        if description_changed:
+
+            pipeline_context["approval_note"] = (
+                "用户在修复前修改了问题描述。"
+                "请以最新 description 为准，"
+                "前面的报告与讨论基于旧描述，"
+                "冲突时按新描述重新判断。"
+            )
         context = {
             **pipeline_context,
             "step_index": index,
             "total_steps": len(agent_plan),
         }
+        # 为 Fixer 查询历史修复经验。
+        if agent_name == "code-fixer" and memory is not None:
+
+            hint = await memory.build_fixer_hint(
+                description
+            )
+
+            if hint:
+                context["historical_hint"] = hint
+
+                logger.info(
+                    "Fixer memory hit: %s, count=%d",
+                    hint["source"],
+                    len(hint["strategies"]),
+                )
 
         todo = persisted_plan.todos[index]
         retry_count = todo.retry_count
@@ -671,9 +823,7 @@ async def execute_agent_plan(
                 context=context,
                 llm_config=llm_config or {},
                 max_iterations=4,
-                compressor=ContextCompressor(
-                    summary_cache=summary_cache,
-                ),
+                compressor=make_compressor(),
                 isolation=isolation,
                 parent_boundary=root_boundary,
                 extra_skills=agent_skills,
@@ -815,9 +965,7 @@ async def execute_agent_plan(
                     context=fixer_context,
                     llm_config=llm_config or {},
                     max_iterations=4,
-                    compressor=ContextCompressor(
-                        summary_cache=summary_cache,
-                    ),
+                    compressor=make_compressor(),
                     isolation=isolation,
                     parent_boundary=root_boundary,
                     extra_skills=fixer_skills,
@@ -896,9 +1044,7 @@ async def execute_agent_plan(
                     context=validator_context,
                     llm_config=llm_config or {},
                     max_iterations=4,
-                    compressor=ContextCompressor(
-                        summary_cache=summary_cache,
-                    ),
+                    compressor=make_compressor(),
                     isolation=isolation,
                     parent_boundary=root_boundary,
                     extra_skills=validator_skills,
@@ -968,6 +1114,65 @@ async def execute_agent_plan(
             result.structured_output or {}
         )
         await save_dynamic_checkpoint(current_step=index + 1)
+    # 保存当前任务的长期事实记忆。
+    if memory is not None:
+
+        await memory.remember_fact(
+            "code_path",
+            code_path,
+        )
+
+        await memory.remember_fact(
+            "language",
+            language,
+        )
+
+        await memory.remember_fact(
+            "success",
+            str(not failed_steps),
+        )
+    # 任务执行完成后保存历史修复策略。
+    if (
+        memory is not None
+        and not failed_steps
+            and not description_changed
+        and feedback_iteration == 0
+    ):
+
+        analyzer = results.get("bug-analyzer", {})
+        fixer = results.get("code-fixer", {})
+        validator = results.get("test-validator", {})
+
+        analysis = analyzer.get("structured_output") or {}
+        fix = fixer.get("structured_output") or {}
+        validation = validator.get("structured_output") or {}
+
+        strategy = analysis.get("fix_strategy")
+
+        fixed_code = fix.get("fixed_code")
+
+        if (
+            analyzer.get("success") is True
+            and fixer.get("success") is True
+            and validator.get("success") is True
+
+            and validation.get("test_passed") is True
+
+            and analysis.get("confirmed_bugs")
+
+            and isinstance(fixed_code, str)
+            and fixed_code.strip()
+            and fixed_code != code
+
+            and isinstance(strategy, str)
+            and strategy.strip()
+        ):
+            # 将长期记忆提交给后台写入队列。
+            await memory.remember_strategy(
+                description,
+                strategy,
+            )
+
     return {
         "plan_id": persisted_plan.plan_id,
         "agent_plan": agent_plan,
@@ -995,10 +1200,24 @@ async def run_dynamic_pipeline(
     mode: str = "auto",
     resume_state: dict[str, Any] | None = None,
     username: str | None = None,
+    file_path: str = "",
 ) -> dict[str, Any]:
     """生成并执行动态 Agent 计划，然后保存和汇总结果。"""
 
     if resume_state is None:
+        # 保存用户提交的原始代码
+        code_path = (
+                file_path
+                or f"bugfix_input_{session_id}.{language or 'txt'}"
+        )
+
+        await vfs.write(code_path, code)
+
+        logger.info(
+            "Source code saved: %s",
+            code_path,
+        )
+
         # 新任务：生成新计划并保存。
         agent_plan, persisted_plan = await prepare_agent_plan(
             session_id=session_id,
@@ -1034,12 +1253,14 @@ async def run_dynamic_pipeline(
         language = resume_state.get("language", language)
         test_case = resume_state.get("test_case", test_case) or ""
         mode = resume_state.get("mode", mode)
+        code_path = resume_state.get("code_path") or ""
 
     execution = await execute_agent_plan(
         session_id=session_id,
         description=description,
         code=code,
         language=language,
+        code_path=code_path,
         agent_plan=agent_plan,
         persisted_plan=persisted_plan,
         task_persistence=task_persistence,
@@ -1093,6 +1314,7 @@ async def run_dynamic_pipeline(
         "trajectory": execution["trajectory"],
         "description": description,
         "code": code[:1000],
+        "code_path": code_path,
         "language": language,
         "plan_id": persisted_plan.plan_id,
         "agent_plan": agent_plan,

@@ -37,6 +37,20 @@ export default function TaskDetail({ username, onLogout })
   const [hitlSubmitting, setHitlSubmitting] = useState(false)
   const [hitlMessage, setHitlMessage] = useState("")
   const [hitlError, setHitlError] = useState("")
+  const [descriptionDraft, setDescriptionDraft] = useState(null)
+
+  useEffect(() => {
+    setDescriptionDraft(null)
+    setApprovalComment("")
+  }, [task?.approval_id])
+
+  const originalDescription = task?.description ?? ""
+
+  const approvalDescription =
+    descriptionDraft ?? originalDescription
+
+  const descriptionChanged =
+    approvalDescription.trim() !== originalDescription.trim()
 
   async function handleSubmitHITLData(event) {
       event.preventDefault()
@@ -63,9 +77,20 @@ export default function TaskDetail({ username, onLogout })
   }
 
 async function handleSubmitApproval(decision) {
+
+  const modified = decision === "modified"
+
+  const text = approvalDescription.trim()
+
+  // 校验修改后的问题描述。
+  if (modified && (!text || text.length > 10000)) {
+    setHitlError("问题描述需要 1 到 10000 个字符。")
+    return
+  }
+
   setHitlSubmitting(true)
-  setHitlMessage("")
   setHitlError("")
+  setHitlMessage("")
 
   try {
     await submitHITLApproval(
@@ -73,15 +98,24 @@ async function handleSubmitApproval(decision) {
       task.approval_id,
       decision,
       approvalComment,
+      modified ? { description: text } : {},
     )
 
     setApprovalComment("")
-    setHitlMessage(
-      decision === "approved" ? "已提交批准。" : "已提交拒绝。",
-    )
+
+    const messages = {
+      approved: "已提交批准。",
+      modified: "已提交新描述并批准。",
+      rejected: "已提交拒绝。",
+    }
+
+    setHitlMessage(messages[decision])
+
     setTask(await getTask(taskId))
+
   } catch (err) {
     setHitlError(err.message)
+
   } finally {
     setHitlSubmitting(false)
   }
@@ -240,7 +274,19 @@ async function handleSubmitApproval(decision) {
             <p className="hitl-question">
               Agent 正在等待你批准或拒绝操作。
             </p>
+            <label className="hitl-label">
+              问题描述（修改后将用于修复和验证）
 
+              <textarea
+                className="hitl-input"
+                value={approvalDescription}
+                onChange={(event) =>
+                  setDescriptionDraft(event.target.value)
+                }
+                disabled={hitlSubmitting}
+                maxLength={10000}
+              />
+            </label>
             <label className="hitl-label">
               审批备注
               <textarea
@@ -253,13 +299,15 @@ async function handleSubmitApproval(decision) {
 
             <div className="hitl-actions">
               <button
-                className="hitl-button hitl-button-approve"
-                type="button"
-                disabled={hitlSubmitting}
-                onClick={() => handleSubmitApproval("approved")}
-              >
-                批准
-              </button>
+                  className="hitl-button hitl-button-approve"
+                  type="button"
+                  disabled={hitlSubmitting}
+                  onClick={() => handleSubmitApproval(
+                    descriptionChanged ? "modified" : "approved"
+                  )}
+                >
+                  {descriptionChanged ? "修改后批准" : "批准"}
+            </button>
 
               <button
                 className="hitl-button hitl-button-reject"

@@ -111,12 +111,14 @@ export function submitHITLApproval(
   approvalId,
   decision,
   comment = "",
+  modifications = {},
 ) {
   return request("POST", "/hitl/approve", {
     task_id: taskId,
     approval_id: approvalId,
     decision,
     comment,
+    modifications,
   })
 }
 

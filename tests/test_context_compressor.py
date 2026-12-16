@@ -6,6 +6,7 @@ from app.context_compressor import (
 import asyncio
 
 from unittest.mock import AsyncMock
+from app.redis_memory import ShortTermMemory
 
 def test_context_compressor():
 
@@ -254,8 +255,82 @@ async def test_summary():
 
     print("压缩统计：")
     print(compressor.stats)
+
+async def test_short_memory():
+
+    # 模拟 Redis 客户端。
+    client = AsyncMock()
+
+    memory = ShortTermMemory(
+        client,
+        "alice",
+        "s1",
+        "p1",
+    )
+
+    # 模拟摘要大模型。
+    model = AsyncMock(
+        return_value="BUG-001"
+    )
+
+    async def build(compressor):
+
+        return await compressor.build_messages(
+            system="system",
+            user="task",
+            history=[
+                "OLD" * 600,
+                "LATEST",
+            ],
+            heading="\nHistory:\n",
+            llm=model,
+        )
+
+    # 第一次执行任务。
+    first = ContextCompressor(
+        max_tool_tokens=320,
+        on_summary_saved=memory.save,
+    )
+
+    await build(first)
+
+    # 确认成功写入 Redis。
+    client.set.assert_awaited_once()
+
+    # 确认过期时间为 3600 秒。
+    assert client.set.await_args.kwargs["ex"] == 3600
+
+    # 模拟 Redis 返回之前保存的 JSON 数据。
+    client.get.return_value = (
+        client.set.await_args.args[1]
+    )
+
+    # 模拟程序重启，重新创建压缩器。
+    restored = ContextCompressor(
+        max_tool_tokens=320,
+        summary_cache=await memory.load(),
+        on_summary_saved=memory.save,
+    )
+
+    messages = await build(restored)
+
+    # 恢复后的摘要应该进入最终消息。
+    assert "BUG-001" in messages[1]["content"]
+
+    # 应该成功命中一次缓存。
+    assert restored.stats["cache_hits"] == 1
+
+    # 两次执行总共只调用一次大模型。
+    model.assert_awaited_once()
+
+    # 命中缓存后没有重复写入 Redis。
+    client.set.assert_awaited_once()
+
+    print("PASS: short memory resume")
 if __name__ == "__main__":
     test_context_compressor()
     asyncio.run(test_dynamic_budget())
 
     asyncio.run(test_summary())
+
+    asyncio.run(test_short_memory())

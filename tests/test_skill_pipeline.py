@@ -126,7 +126,7 @@ async def test_skill_pipeline():
         patch.object(
             pipe,
             "_approve_agent_step",
-            return_value=(True, None),
+            return_value=(True, None,None),
         ),
 
         patch.object(

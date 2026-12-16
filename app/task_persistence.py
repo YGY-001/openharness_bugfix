@@ -249,6 +249,10 @@ class TaskPersistence:
             )
 
         return self._redis
+    async def get_redis_client(self):
+        """为其他组件提供可复用的 Redis 客户端。"""
+
+        return await self._get_redis()
 
     async def save_agent_state(
         self,

@@ -22,17 +22,25 @@ from app.task_runner import (
 from app.user_store import UserStore
 from app.auth_dependencies import get_current_user
 from app.human_in_the_loop import hitl_manager
+from app.memory_writer import memory_writer
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 服务启动阶段
+
+    # 服务启动阶段。
     registry = get_agent_registry()
 
     await load_routed_skills(registry)
 
-    yield
+    # 启动后台记忆写入协程。
+    memory_writer.start()
 
-    # 服务关闭阶段
+    try:
+        yield
+
+    finally:
+        # 服务关闭阶段。
+        await memory_writer.stop()
 
 app = FastAPI(
     title="Bugfix Agent",
@@ -175,7 +183,40 @@ async def submit_hitl_approval(
             status_code=404,
             detail="Approval request not found",
         )
+    # 校验修改后批准的内容。
+    if request.decision == "modified":
 
+        changes = request.modifications
+
+        text = changes.get("description")
+
+        if (
+            set(changes) != {"description"}
+            or not isinstance(text, str)
+            or not 1 <= len(text.strip()) <= 10000
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="请只提交问题描述，长度为 1 到 10000 个字符。",
+            )
+
+        text = text.strip()
+
+        # 描述没有实际变化。
+        if text == (task.get("description") or "").strip():
+            raise HTTPException(
+                status_code=422,
+                detail="描述未变化，请直接批准。",
+            )
+
+        changes["description"] = text
+
+    elif request.modifications:
+
+        raise HTTPException(
+            status_code=422,
+            detail="只有修改后批准才能携带修改内容。",
+        )
     accepted = hitl_manager.submit_approval(
         request_id=request.approval_id,
         decision=request.decision,
