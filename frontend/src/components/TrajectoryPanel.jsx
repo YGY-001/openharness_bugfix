@@ -7,6 +7,36 @@ const phaseLabels = {
   feedback_fix: "反馈返修",
   feedback_validate: "重新验证",
 }
+function FinalResult({ result }) {
+
+  if (!result || Object.keys(result).length === 0) {
+    return null
+  }
+
+  return (
+    <div className="trace-result">
+
+      <h3>本次任务摘要</h3>
+
+      {result.bug_type && (
+        <p>工作流　{result.bug_type}</p>
+      )}
+
+      {result.bug_location && (
+        <p>源码路径　{result.bug_location}</p>
+      )}
+
+      {result.root_cause && (
+        <p>分析摘要　{result.root_cause}</p>
+      )}
+
+      {result.fix_suggestion && (
+        <p>修复摘要　{result.fix_suggestion}</p>
+      )}
+
+    </div>
+  )
+}
 function AttemptRow({ item, number }) {
   return (
     <li className="trace-row">
@@ -20,6 +50,9 @@ function AttemptRow({ item, number }) {
         <div className="trace-line">
 
           <strong>{item.agent}</strong>
+          {item.plan_step != null && (
+            <span>计划第 {item.plan_step} 步</span>
+          )}
 
           <span>
             {phaseLabels[item.phase] || item.phase}
@@ -58,7 +91,38 @@ function AttemptRow({ item, number }) {
         <div>
           工具调用 · {item.tool_calls.length} 次
         </div>
+        {item.step_count != null && (
+          <div>
+            ReAct 步数 · {item.step_count}
+          </div>
+        )}
 
+        {item.timestamp && (
+          <time dateTime={item.timestamp}>
+            记录时间 · {new Date(item.timestamp).toLocaleString("zh-CN")}
+          </time>
+        )}
+            {(item.task || item.report) && (
+      <details className="trace-details">
+
+            <summary>
+              任务说明与报告摘要
+            </summary>
+
+            {item.task && (
+              <p>
+                <strong>任务说明</strong>　{item.task}
+              </p>
+            )}
+
+            {item.report && (
+              <p>
+                <strong>报告摘要</strong>　{item.report}
+              </p>
+            )}
+
+          </details>
+            )}
       </div>
     </li>
   )
@@ -145,7 +209,7 @@ export default function TrajectoryPanel({ taskId }) {
             工具调用 {record.stats.tool_count} 次 ·
             Agent 累计耗时 {record.stats.agent_seconds.toFixed(3)} 秒
           </p>
-
+            <FinalResult result={record.final_result} />
           {record.trajectory.length === 0 && (
             <p>没有 Agent 执行记录。</p>
           )}

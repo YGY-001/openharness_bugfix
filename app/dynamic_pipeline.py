@@ -28,6 +28,7 @@ from pathlib import Path
 
 from app.backends.local import LocalFSBackend
 from app.backends.composite import CompositeBackend
+from datetime import datetime, timezone
 
 logger = logging.getLogger("app.dynamic_pipeline")
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -472,33 +473,58 @@ async def execute_agent_plan(
     )
 
     def record_attempt(
-        result: SubAgentResult,
-        phase: str,
-        compression: dict[str, int],
+            result: SubAgentResult,
+            phase: str,
+            agent: SubAgent,
+            plan_step: int,
     ) -> None:
         """记录一次子 Agent 的实际执行情况。"""
 
         trajectory.append({
+            # Agent 基础信息
             "agent": result.agent_type,
 
             "run_id": result.task_id,
 
             "phase": phase,
 
+            "plan_step": plan_step,
+
+            # 当前 Agent 接收到的任务
+            "task": agent.task_prompt,
+
+            # 执行结果
             "success": result.success,
 
-            "compression": dict(compression),
+            "report": (result.report or "")[:500],
+
+            "step_count": result.step_count,
 
             "test_passed": (
-                result.structured_output or {}
+                    result.structured_output or {}
             ).get("test_passed"),
 
+            # 执行耗时
             "duration": round(result.duration, 3),
+
+            # 记录时间
+            "timestamp": datetime.now(
+                timezone.utc
+            ).isoformat(),
+
+            # 上下文压缩统计
+            "compression": dict(
+                agent.compressor.stats
+            ),
+
+            # 实际调用过的工具
             "tool_calls": [
                 step["action"]
                 for step in result.steps
                 if step.get("tool_called")
             ],
+
+            # Agent 执行过的全部动作
             "actions": [
                 step.get("action", "unknown")
                 for step in result.steps
@@ -798,12 +824,34 @@ async def execute_agent_plan(
                     hint["source"],
                     len(hint["strategies"]),
                 )
-
         todo = persisted_plan.todos[index]
         retry_count = todo.retry_count
         max_retries = todo.max_retries
 
-        while True:
+        result_data = None
+        phase = "retry" if retry_count else "initial"
+        last = trajectory[-1] if trajectory else {}
+
+        if (
+                is_resuming
+                and index == start_index
+                and agent_name == "test-validator"
+                and "test-validator" in results
+        ):
+            previous = results["test-validator"]
+            if last.get("phase") == "feedback_validate":
+                result_data = previous
+            elif last.get("phase") == "feedback_fix":
+                if last.get("success"):
+                    phase = "feedback_validate"
+                    context["previous_validation_output"] = (
+                            previous.get("structured_output") or {}
+                    )
+                    context["feedback_iteration"] = feedback_iteration
+                else:
+                    result_data = previous
+
+        while result_data is None:
             if retry_count > 0:
                 await notify_progress(
                     current_step=index,
@@ -837,20 +885,23 @@ async def execute_agent_plan(
 
             record_attempt(
                 result,
-                phase="retry" if retry_count else "initial",
-                compression=sub_agent.compressor.stats,
+                phase=phase,
+                agent=sub_agent,
+                plan_step=index + 1,
             )
 
             # Agent 成功，或重试次数已用完，就结束本步骤。
             if (
-                result.success
-                or not result.retryable
-                or retry_count >= max_retries
+                    result.success
+                    or not result.retryable
+                    or retry_count >= max_retries
             ):
+                result_data = _serialize_subagent_result(result)
                 break
 
             # 这次失败，但还有重试机会。
             retry_count += 1
+            phase = "retry"
             error_message = result.error or "SubAgent execution failed"
 
             logger.warning(
@@ -883,16 +934,14 @@ async def execute_agent_plan(
             )
             await asyncio.sleep(retry_delay)
 
-        # 保存成普通字典，便于 JSON 序列化和持久化。
-        result_data = _serialize_subagent_result(result)
         results[agent_name] = result_data
-        if agent_name == "test-validator" and result.success:
-            validation_output = result.structured_output or {}
+        if agent_name == "test-validator" and result_data["success"]:
+            validation_output = result_data.get("structured_output") or {}
 
             # 反馈循环会更新当前 Validator 结果，所以先把首次结果存好。
             pipeline_context["test-validator_report"] = (
-                                                                result.report or ""
-                                                        )[:500]
+                result_data.get("report") or ""
+            )[:500]
             pipeline_context["test-validator_output"] = validation_output
 
             fixer_index = next(
@@ -924,7 +973,7 @@ async def execute_agent_plan(
             )
 
             while (
-                    result.success
+                    result_data["success"]
                     and validation_output.get("test_passed") is False
                     and feedback_iteration < max_feedback_iterations
                     and fixer_index is not None
@@ -980,7 +1029,8 @@ async def execute_agent_plan(
                 record_attempt(
                     revised_result,
                     phase="feedback_fix",
-                    compression=feedback_fixer.compressor.stats,
+                    agent=feedback_fixer,
+                    plan_step=fixer_index + 1,
                 )
 
                 revised_result_data = _serialize_subagent_result(revised_result)
@@ -1058,7 +1108,8 @@ async def execute_agent_plan(
                 record_attempt(
                     result,
                     phase="feedback_validate",
-                    compression=feedback_fixer.compressor.stats,
+                    agent=feedback_validator,
+                    plan_step=index + 1,
                 )
 
                 result_data = _serialize_subagent_result(result)
@@ -1078,10 +1129,7 @@ async def execute_agent_plan(
                 )
                 await save_dynamic_checkpoint(current_step=index)
 
-        result_data = _serialize_subagent_result(result)
-        results[agent_name] = result_data
-
-        if result.success:
+        if result_data["success"]:
             completed_steps.append(agent_name)
 
             await task_persistence.update_todo(
@@ -1100,7 +1148,7 @@ async def execute_agent_plan(
                 todo_index=index,
                 status="failed",
                 result=result_data,
-                error=result.error or "SubAgent execution failed",
+                error=result_data.get("error") or "SubAgent execution failed",
                 retry_count=retry_count,
             )
         await notify_progress(
@@ -1108,10 +1156,10 @@ async def execute_agent_plan(
         )
         # 让下一个 Agent 能读到当前 Agent 的报告。
         pipeline_context[f"{agent_name}_report"] = (
-            result.report or ""
-        )[:500]
+                                                           result_data.get("report") or ""
+                                                   )[:500]
         pipeline_context[f"{agent_name}_output"] = (
-            result.structured_output or {}
+                result_data.get("structured_output") or {}
         )
         await save_dynamic_checkpoint(current_step=index + 1)
     # 保存当前任务的长期事实记忆。
@@ -1288,6 +1336,23 @@ async def run_dynamic_pipeline(
     validator_result = results.get("test-validator", {})
     validator_output = validator_result.get("structured_output") or {}
 
+    analyzer_result = results.get("bug-analyzer") or {}
+
+    # 构建任务最终结果摘要。
+    final_result = {
+        "bug_type": "multi-agent-fix",
+
+        "bug_location": code_path,
+
+        "root_cause": (
+            analyzer_result.get("report") or ""
+        )[:200],
+
+        "fix_suggestion": (
+            fixer_result.get("report") or ""
+        )[:200],
+    }
+
     report_sections = []
 
     for step in agent_plan:
@@ -1346,6 +1411,7 @@ async def run_dynamic_pipeline(
         "plan_id": persisted_plan.plan_id,
         "status": "completed" if not failed_steps else "partial",
         "success": not failed_steps,
+        "final_result": final_result,
         "test_passed": validator_output.get("test_passed", False),
         "report": report,
         "patch": fixer_output.get("patch", ""),

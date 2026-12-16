@@ -131,9 +131,22 @@ class TaskStatsResponse(BaseModel):
 #单次Agent执行记录
 class TrajectoryAttempt(BaseModel):
     agent: str
+
     run_id: str
+
     phase: str
+
     success: bool
+
+    plan_step: int | None = None
+
+    task: str = ""
+
+    report: str = ""
+
+    step_count: int | None = None
+
+    timestamp: str | None = None
 
     test_passed: bool | None = None
 
@@ -144,6 +157,7 @@ class TrajectoryAttempt(BaseModel):
     tool_calls: list[str] = Field(
         default_factory=list
     )
+
     compression: dict[str, int] = Field(
         default_factory=dict
     )
@@ -165,8 +179,17 @@ class TrajectoryStats(BaseModel):
 #单个任务的完整轨迹
 class TrajectoryResponse(BaseModel):
     task_id: str
+
     session_id: str
+
     status: str
+
+    success: bool | None = None
+
+    final_result: dict[str, str] = Field(
+        default_factory=dict
+    )
+
     saved_at: str
 
     stats: TrajectoryStats

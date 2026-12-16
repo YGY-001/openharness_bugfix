@@ -419,6 +419,10 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
                     trajectory=dynamic_result["trajectory"],
 
                     username=task["username"],
+
+                    success=dynamic_result["success"],
+
+                    final_result=dynamic_result["final_result"],
                 )
 
                 logger.info(

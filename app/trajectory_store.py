@@ -79,13 +79,16 @@ class TrajectoryStore:
 
             "agent_seconds": round(seconds, 3),
         }
+
     def save_task_trajectory(
-        self,
-        task_id: str,
-        session_id: str,
-        status: str,
-        trajectory: list[dict[str, Any]],
-        username:str,
+            self,
+            task_id: str,
+            session_id: str,
+            status: str,
+            trajectory: list[dict[str, Any]],
+            username: str,
+            success: bool | None = None,
+            final_result: dict[str, str] | None = None,
     ) -> Path:
         """将一个任务的执行轨迹保存到 JSON 文件。"""
 
@@ -98,8 +101,15 @@ class TrajectoryStore:
         # 构建最终保存的数据。
         data = {
             "task_id": task_id,
+
             "session_id": session_id,
+
             "status": status,
+
+            "success": success,
+
+            "final_result": final_result or {},
+
             "saved_at": datetime.now(
                 timezone.utc
             ).isoformat(),
