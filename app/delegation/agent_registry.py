@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-
+from typing import Any
 from app.delegation.agent_definition import (
     AgentDefinition,
     load_all_definitions,
@@ -19,6 +19,8 @@ class AgentRegistry:
         self._definitions: dict[str, AgentDefinition] = {}
         self._config_dir = config_dir
         self._loaded = False
+        # 服务启动时恢复的公共技能目录。
+        self.public_skills: dict[str, dict[str, Any]] | None = None
 
     @property
     def agent_types(self) -> list[str]:

@@ -8,6 +8,10 @@ from app.human_in_the_loop import HITLEvent
 from app.context_isolation import create_context_isolation
 from app.delegation.agent_registry import get_agent_registry
 from app.dynamic_pipeline import run_dynamic_pipeline
+from app.skill_router import discover_skills
+from app.skill_persistence import SkillPersistence
+from app.skill_dream_trigger import maybe_run_dream
+
 import json
 import asyncio
 
@@ -83,7 +87,67 @@ def reserve_task(task_id: str) -> bool:
 
 def release_task(task_id: str) -> None:
     _active_task_ids.discard(task_id)
+async def _dream_after_task(
+    username: str | None,
+) -> None:
+    """任务结束后，尝试整理公共和个人技能。"""
 
+    # 1. 获取 Redis 客户端。
+    client = await task_persistence.get_redis_client()
+
+    if client is None:
+        logger.warning(
+            "Skip SkillDreamer: Redis unavailable"
+        )
+        return
+
+    # 2. 获取当前 Agent 注册中心。
+    registry = get_agent_registry()
+
+    # 3. 整理指定存储空间的技能。
+    async def run_scope(
+        owner: str | None,
+    ) -> None:
+
+        # 创建对应存储空间的持久化对象。
+        store = SkillPersistence(
+            client,
+            username=owner,
+        )
+
+        # 延迟加载技能目录。
+        async def load_catalog():
+
+            return await discover_skills(
+                registry,
+                username=owner,
+                public_catalog=registry.public_skills,
+            )
+
+        # 执行每日触发判断。
+        await maybe_run_dream(
+            store,
+            load_catalog,
+        )
+
+    # 4. 确定本次需要检查的存储空间。
+    owners = (
+        [None, username]
+        if username
+        else [None]
+    )
+
+    # 5. 分别尝试整理公共与个人技能。
+    for owner in owners:
+
+        try:
+            await run_scope(owner)
+
+        except Exception:
+            logger.exception(
+                "SkillDreamer failed for %s skills",
+                "personal" if owner else "public",
+            )
 async def run_bugfix_task(
     task_store: TaskStore,
     task_id: str,
@@ -538,3 +602,20 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
                 "completed_at": datetime.now().isoformat(),
             },
         )
+    finally:
+
+        # 无论任务成功还是失败，
+        # 都尝试执行每日技能整理。
+        try:
+
+            await _dream_after_task(
+                task.get("username")
+            )
+
+        except Exception:
+
+            # 技能整理异常不能影响原任务结果。
+            logger.exception(
+                "SkillDreamer setup failed for task %s",
+                task_id,
+            )

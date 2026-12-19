@@ -9,7 +9,10 @@ from app.schemas import (
 )
 from contextlib import asynccontextmanager
 from app.delegation.agent_registry import get_agent_registry
-from app.skill_router import load_routed_skills
+from app.skill_router import (
+    discover_skills,
+    load_routed_skills,
+)
 from app.auth_security import hash_password, verify_password, create_access_token
 from app.task_store import TaskStore
 from app.task_runner import (
@@ -23,23 +26,56 @@ from app.user_store import UserStore
 from app.auth_dependencies import get_current_user
 from app.human_in_the_loop import hitl_manager
 from app.memory_writer import memory_writer
+from app.skill_persistence import SkillPersistence
+from redis.exceptions import RedisError
+from app.skill_dream_trigger import maybe_run_dream
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    # 服务启动阶段。
+    # 1. 获取 Agent 注册表。
     registry = get_agent_registry()
 
+    # 2. 扫描本地固定技能和公共技能。
+    local = await discover_skills(registry)
+
+    # 3. 获取 Redis 客户端。
+    client = await task_persistence.get_redis_client()
+
+    persistence = SkillPersistence(client)
+
+    # 4. 增量同步技能。
+    report = await persistence.sync_all(local)
+
+    # 5. 从 Redis 恢复技能元数据。
+    restored = await persistence.restore_from_store(
+        local,
+    )
+
+    # 6. 合并本地目录与恢复结果。
+    registry.public_skills = {
+        **local,
+        **restored,
+    }
+
+    # 暂时保留，方便观察恢复结果。
+    print("Skill sync:", report)
+
+    print(
+        "Restored:", len(restored),
+        "Local fallback:", len(local) - len(restored),
+    )
+
+    # 7. 技能路由预热。
     await load_routed_skills(registry)
 
-    # 启动后台记忆写入协程。
+    # 8. 启动后台记忆写入协程。
     memory_writer.start()
 
     try:
         yield
 
     finally:
-        # 服务关闭阶段。
         await memory_writer.stop()
 
 app = FastAPI(
@@ -561,3 +597,72 @@ def get_trajectory_stats(
     """获取当前用户的历史执行统计。"""
 
     return trajectory_store.get_stats(username)
+
+@app.post("/api/skills/dream")
+async def trigger_dream(
+    force: bool = Query(default=False),
+    username: str = Depends(get_current_user),
+):
+    """手动触发当前用户的 Skill 离线整理。"""
+
+    try:
+        # 1. 获取 Redis 客户端。
+        client = await task_persistence.get_redis_client()
+
+        if client is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Redis unavailable",
+            )
+
+        # 2. 创建当前用户的个人技能存储对象。
+        store = SkillPersistence(
+            client,
+            username=username,
+        )
+
+        # 3. 定义延迟加载技能目录的函数。
+        async def load_catalog():
+
+            registry = get_agent_registry()
+
+            return await discover_skills(
+                registry,
+                username=username,
+                public_catalog=registry.public_skills,
+            )
+
+        # 4. 尝试执行离线整理。
+        report = await maybe_run_dream(
+            store,
+            load_catalog,
+            force=force,
+        )
+
+        # 5. 今天已经执行过。
+        if report is None:
+
+            # 查询最近一次整理摘要。
+            summary = await client.hget(
+                f"{store.prefix}:dream:meta",
+                "last_summary",
+            )
+
+            return {
+                "status": "already_run_today",
+                "hint": "pass force=true to re-run",
+                "last_summary": summary,
+            }
+
+        # 6. 整理成功，返回完整报告。
+        return {
+            "status": "ok",
+            **report,
+        }
+
+    except (RedisError, OSError) as exc:
+
+        raise HTTPException(
+            status_code=503,
+            detail="Skill storage unavailable",
+        ) from exc

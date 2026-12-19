@@ -4,58 +4,100 @@ import asyncio
 import json
 import re
 from typing import Any
-from app.skill_loader import load_agent_skills
+from app.skill_loader import SKILLS_DIR
 from app.llm_client import call_llm
 import yaml
 from dataclasses import dataclass
 from app.delegation.agent_registry import AgentRegistry
-from app.skill_store import USER_SKILLS_DIR, get_user_skill_dir
+from app.skill_store import (
+    USER_SKILLS_DIR,
+    get_user_skill_dir,
+    read_skill_metadata,
+)
+from copy import deepcopy
+from app.skill_persistence import SkillPersistence
+from app.skill_resolution import AGENT_KEYWORD_TIERS
 
 logger = logging.getLogger(__name__)
+# 动词信号，表示技能希望执行什么操作。
+VERB_SIGNALS = {
+    "code-reviewer": [
+        "review", "审查", "检查",
+        "detect", "检测", "发现",
+        "扫描", "scan", "find",
+    ],
 
-# 每组依次是强匹配词、中等匹配词、辅助词。
-KEYWORDS = {
-    "code-reviewer": (
-        ("代码审查", "code review"),
-        ("静态检查", "代码质量"),
-        ("检查",),
-    ),
-    "bug-analyzer": (
-        ("根因分析", "root cause"),
-        ("触发条件", "影响范围"),
-        ("分析",),
-    ),
-    "code-fixer": (
-        ("生成补丁", "patch generation"),
-        ("最小修改", "修复策略"),
-        ("修改",),
-    ),
-    "test-validator": (
-        ("回归测试", "regression test"),
-        ("边界用例", "测试用例"),
-        ("验证",),
-    ),
+    "bug-analyzer": [
+        "analyze", "分析", "诊断",
+        "diagnose", "trace", "追溯",
+        "定位", "locate", "理解",
+        "understand",
+    ],
+
+    "code-fixer": [
+        "fix", "修复", "修", "改",
+        "补丁", "patch", "refactor",
+        "重构", "生成", "generate",
+    ],
+
+    "test-validator": [
+        "test", "测试", "验证",
+        "validate", "verify", "确认",
+        "compile", "编译",
+    ],
 }
-# 每项依次是动作词和领域词。
-FALLBACK_SIGNALS = {
-    "code-reviewer": (
-        ("审查", "发现", "review"),
-        ("代码规范", "空值", "null pointer"),
-    ),
-    "bug-analyzer": (
-        ("追溯", "诊断", "定位", "diagnose"),
-        ("堆栈", "调用链", "死锁", "stack trace"),
-    ),
-    "code-fixer": (
-        ("修正", "重构", "refactor"),
-        ("兼容性", "异常处理", "exception handling"),
-    ),
-    "test-validator": (
-        ("验证", "校验", "verify"),
-        ("覆盖率", "单元测试", "pytest"),
-    ),
+# 领域信号，表示技能涉及哪个问题领域。
+NOUN_SIGNALS = {
+    "code-reviewer": [
+        "空指针", "null pointer",
+        "数组越界", "index out",
+        "xss", "sql injection",
+        "漏洞", "vulnerability",
+        "语法错误", "syntax error",
+        "代码规范",
+    ],
+
+    "bug-analyzer": [
+        "死锁", "deadlock",
+        "竞态", "race condition",
+        "内存泄漏", "memory leak",
+        "并发", "concurrency",
+        "性能", "performance",
+        "根因", "root cause",
+        "调用链", "堆栈",
+        "stack trace", "瓶颈",
+        "bottleneck",
+    ],
+
+    "code-fixer": [
+        "防御性", "defensive",
+        "null check", "异常处理",
+        "exception handling",
+        "resource management",
+        "资源管理",
+    ],
+
+    "test-validator": [
+        "单元测试", "unit test",
+        "回归", "regression",
+        "覆盖率", "coverage",
+        "junit", "pytest", "mock",
+    ],
 }
 
+@dataclass
+class MatchResult:
+    """Skill 路由匹配结果。"""
+
+    agents: list[str]
+
+    confidence: float
+
+    method: str
+
+    scores: dict[str, int]
+
+    reasoning: str = ""
 @dataclass
 class RouteCacheEntry:
     description: str
@@ -74,22 +116,54 @@ def _fallback_match(
     tags: list[str],
     agent_roles: dict[str, str],
 ) -> list[str]:
-    text = f"{name.replace('-', ' ')} {description}".casefold()
-    domain_text = " ".join([text, *tags]).casefold()
-    scores: dict[str, int] = {}
+    """LLM 不可用时，根据动词和领域信号推断 Agent。"""
 
-    for agent, (actions, domain_terms) in FALLBACK_SIGNALS.items():
-        if agent not in agent_roles:
-            continue
+    # 技能名称和描述。
+    text = f"{name} {description}".lower()
 
-        action_hits = sum(word in text for word in actions)
-        domain_hits = sum(word in domain_text for word in domain_terms)
-        scores[agent] = 2 * action_hits + 3 * domain_hits
+    # 技能标签。
+    tag_text = " ".join(tags).lower()
 
+    scores = {}
+
+    # 仅对当前已注册的 Agent 进行评分。
+    for agent in agent_roles:
+
+        verbs = VERB_SIGNALS.get(agent, ())
+
+        nouns = NOUN_SIGNALS.get(agent, ())
+
+        # 动词只匹配名称和描述。
+        actions = sum(
+            word in text
+            for word in verbs
+        )
+
+        # 领域词同时匹配名称、描述和标签。
+        domains = sum(
+            word in text or word in tag_text
+            for word in nouns
+        )
+
+        # 计算加权得分。
+        scores[agent] = (
+            2 * actions
+            + 3 * domains
+        )
+
+    # 完全没有有效信号时，默认选择 Analyzer。
     if not any(scores.values()):
-        return ["bug-analyzer"] if "bug-analyzer" in agent_roles else []
 
-    return [max(scores, key=scores.__getitem__)]
+        return (
+            ["bug-analyzer"]
+            if "bug-analyzer" in agent_roles
+            else []
+        )
+
+    # 返回得分最高的 Agent。
+    return [
+        max(scores, key=scores.get)
+    ]
 
 
 async def route_skill(
@@ -98,26 +172,61 @@ async def route_skill(
     tags: list[str],
     agent_roles: dict[str, str],
 ) -> list[str]:
+    """通过分级关键词、LLM 和多信号兜底完成技能路由。"""
+
     if not agent_roles:
         return []
 
-    matched = [
-        agent
-        for agent in _match_by_keywords(name, description, tags)
-        if agent in agent_roles
-    ]
-    if matched:
-        logger.info("Skill %s routed by keywords: %s", name, matched)
-        return matched
+    # 第一层：分级关键词评分。
+    result = _scored_match(
+        name,
+        description,
+        tags,
+        agent_roles,
+    )
 
-    matched = await _match_with_llm(name, description, tags, agent_roles)
-    if matched:
-        logger.info("Skill %s routed by model: %s", name, matched)
-        return matched
+    # 关键词没有匹配成功，或者置信度不足。
+    if not result.agents or result.confidence < 0.6:
 
-    matched = _fallback_match(name, description, tags, agent_roles)
-    logger.info("Skill %s routed by fallback: %s", name, matched)
-    return matched
+        # 第二层：大模型匹配。
+        agents = await _match_with_llm(
+            name,
+            description,
+            tags,
+            agent_roles,
+        )
+
+        if agents:
+            result = MatchResult(
+                agents=agents,
+                confidence=0.7,
+                method="llm",
+                scores=result.scores,
+            )
+
+        else:
+            # 第三层：多信号兜底。
+            agents = _fallback_match(
+                name,
+                description,
+                tags,
+                agent_roles,
+            )
+
+            result = MatchResult(
+                agents=agents,
+                confidence=0.4,
+                method="fallback",
+                scores=result.scores,
+            )
+
+    logger.info(
+        "Skill %s -> %s",
+        name,
+        result,
+    )
+
+    return result.agents
 async def route_skill_cached(
     name: str,
     description: str,
@@ -164,21 +273,136 @@ async def route_skill_cached(
         )
 
         return matched
-def _match_by_keywords(name: str, description: str, tags: list[str]) -> list[str]:
-    text = " ".join([name, description, *tags]).casefold()
-    scores: dict[str, int] = {}
+def _scored_match(
+    name: str,
+    description: str,
+    tags: list[str],
+    agent_roles: dict[str, str],
+) -> MatchResult:
+    """根据分级关键词计算每个 Agent 的匹配得分。"""
 
-    for agent_name, (strong, medium, weak) in KEYWORDS.items():
-        score = 3 * sum(word in text for word in strong)
-        score += 2 * sum(word in text for word in medium)
+    # 1. 标准化技能名称。
+    normalized = (
+        name
+        .replace("-", " ")
+        .replace("_", " ")
+    )
 
-        if score > 0:
-            score += sum(word in text for word in weak)
+    # 2. 合并技能名称、描述和标签。
+    text = " ".join([
+        normalized,
+        description,
+        *tags,
+    ]).lower()
 
-        if score >= 3:
-            scores[agent_name] = score
+    scores = {}
 
-    return sorted(scores, key=scores.__getitem__, reverse=True)
+    hits = {}
+
+    # 3. 对每个可用 Agent 进行评分。
+    for agent in agent_roles:
+
+        tiers = AGENT_KEYWORD_TIERS.get(
+            agent,
+            {},
+        )
+
+        # 优先检查排除词。
+        if any(
+            word.lower() in text
+            for word in tiers.get("exclude", [])
+        ):
+            continue
+
+        score = 0
+
+        hits[agent] = []
+
+        # 4. 分级关键词匹配。
+        for level, weight in [
+            (1, 3),
+            (2, 2),
+            (3, 1),
+        ]:
+
+            # 通用词只有在强、中等关键词命中后才计分。
+            if level == 3 and score == 0:
+                continue
+
+            for word in tiers.get(f"tier{level}", []):
+
+                if word.lower() in text:
+
+                    score += weight
+
+                    hits[agent].append(
+                        f"T{level}:{word}"
+                    )
+
+        scores[agent] = score
+
+    # 5. 筛选达到最低分数的 Agent。
+    matched = [
+        agent
+        for agent in scores
+        if scores[agent] >= 3
+    ]
+
+    # 6. 按照得分从高到低排序。
+    matched.sort(
+        key=scores.get,
+        reverse=True,
+    )
+
+    # 没有 Agent 达到最低分数。
+    if not matched:
+        return MatchResult(
+            agents=[],
+            confidence=0.0,
+            method="none",
+            scores=scores,
+        )
+
+    # 7. 计算置信度。
+    best = matched[0]
+
+    top = scores[best]
+
+    if top >= 8:
+        confidence = 0.95
+
+    elif top >= 5:
+        confidence = 0.80
+
+    else:
+        confidence = 0.65
+
+    # 8. 判断是否命中一级关键词。
+    strong = any(
+        hit.startswith("T1:")
+        for agent in matched
+        for hit in hits[agent]
+    )
+
+    method = (
+        "keyword:tier1"
+        if strong
+        else "keyword:tier2+tier3"
+    )
+
+    # 9. 构建匹配原因。
+    reason = (
+        f"{best}({top}): "
+        + ", ".join(hits[best][:5])
+    )
+
+    return MatchResult(
+        agents=matched,
+        confidence=confidence,
+        method=method,
+        scores=scores,
+        reasoning=reason,
+    )
 
 async def _match_with_llm(
     name: str,
@@ -212,127 +436,185 @@ async def _match_with_llm(
         return []
 
     text = response.strip()
-    fenced = re.fullmatch(
-        r"```(?:json)?[ \t]*\n(.*?)\n```",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    if fenced:
-        text = fenced.group(1)
 
     try:
+        # 优先尝试解析完整 JSON。
         selected = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("Skill %s model routing returned invalid JSON", name)
-        return []
 
+    except json.JSONDecodeError:
+
+        # 查找 JSON 数组的起始位置。
+        start = text.find("[")
+
+        if start < 0:
+            return []
+
+        try:
+            # 从数组起始位置解析一个完整 JSON 值。
+            selected, _ = json.JSONDecoder().raw_decode(
+                text[start:]
+            )
+
+        except json.JSONDecodeError:
+            return []
+
+    # 必须返回数组，且最多两个 Agent。
     if not isinstance(selected, list) or len(selected) > 2:
         return []
 
+    # 过滤非法角色，并保持原有顺序去重。
     return list(dict.fromkeys(
         agent
         for agent in selected
-        if isinstance(agent, str) and agent in agent_roles
+        if isinstance(agent, str)
+        and agent in agent_roles
     ))
 
-async def load_routed_skills(
+async def discover_skills(
     registry: AgentRegistry,
     username: str | None = None,
-) -> tuple[
-    dict[str, dict[str, str]],
-    dict[str, dict[str, Any]],
-]:
+    public_catalog: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """发现当前任务可以使用的技能。"""
 
-    agent_roles = {
-        definition.name: definition.description
-        for definition in registry.list_all()
-    }
-
-    assignments: dict[str, dict[str, str]] = {}
-    catalog: dict[str, dict[str, Any]] = {}
-
-    # 收集所有 Agent 配置的固定 Skill。
+    # 收集固定技能名称。
     main_skill_names = {
         skill_name
         for definition in registry.list_all()
         for skill_name in definition.skills
     }
 
-    main_skills = load_agent_skills(sorted(main_skill_names))
+    # 尚未恢复公共技能目录，需要扫描本地文件。
+    if public_catalog is None:
 
-    for name, content in main_skills.items():
-        catalog[name] = {
-            "name": name,
-            "description": content[:100],
-            "tags": [],
-            "scope": "main",
-            "content": content,
-        }
+        catalog = {}
 
-    # 公共扩展技能。
-    skill_paths = sorted(USER_SKILLS_DIR.glob("*.md"))
+        paths = [
+            (path, "main")
+            for path in sorted(SKILLS_DIR.glob("*.md"))
+            if path.stem in main_skill_names
+        ]
 
-    # 当前用户创建的技能。
-    if username:
-        user_dir = get_user_skill_dir(username)
-
-        skill_paths.extend(
-            sorted(user_dir.glob("*.md"))
+        paths.extend(
+            (path, "user")
+            for path in sorted(USER_SKILLS_DIR.glob("*.md"))
         )
 
-    for path in skill_paths:
-        try:
-            content = path.read_text(encoding="utf-8").strip()
-            if not content.startswith("---\n"):
-                continue
+    else:
+        # 已经恢复公共目录，直接复制使用。
+        catalog = deepcopy(public_catalog)
 
-            header, separator, body = content[4:].partition("\n---\n")
-            if not separator or not body.strip():
-                continue
+        paths = []
 
-            metadata = yaml.safe_load(header)
-        except (OSError, UnicodeError, yaml.YAMLError) as exc:
-            logger.warning("Cannot load skill %s: %s", path.name, exc)
-            continue
+    # 加入当前用户的个人技能。
+    user_dir = get_user_skill_dir(username) if username else None
 
-        if not isinstance(metadata, dict):
-            continue
+    if user_dir is not None:
+        paths.extend(
+            (path, "user")
+            for path in sorted(user_dir.glob("*.md"))
+        )
+
+    for path, scope in paths:
 
         name = path.stem
-        if metadata.get("name") != name:
-            continue
 
-        description = metadata.get("description", "")
-        tags = metadata.get("tags", [])
-        if not isinstance(description, str) or not isinstance(tags, list):
-            continue
-        tags = [tag for tag in tags if isinstance(tag, str)]
-        # 避免用户技能覆盖同名的固定技能。
-        if name in catalog:
+        # 防止同名技能覆盖。
+        if name in catalog or (
+            scope == "user"
+            and name in main_skill_names
+        ):
             logger.warning("Duplicate skill name: %s", name)
             continue
 
-        catalog[name] = {
-            "name": name,
-            "description": description,
-            "tags": tags,
-            "scope": "user",
-            "content": body.strip(),
-            "version": metadata.get("version"),
-            "updated_at": metadata.get("updated_at"),
-            "editable": (
-                    bool(username)
-                    and path.parent == get_user_skill_dir(username)
-            ),
-        }
+        try:
+            skill = await asyncio.to_thread(
+                read_skill_metadata,
+                path,
+                scope,
+            )
+
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            logger.warning(
+                "Cannot read %s: %s",
+                path.name,
+                exc,
+            )
+            continue
+
+        # 只有个人技能可以修改。
+        skill["editable"] = (
+            scope == "user"
+            and path.parent == user_dir
+        )
+
+        catalog[name] = skill
+
+    return catalog
+async def load_routed_skills(
+    registry: AgentRegistry,
+    username: str | None = None,
+    personal_store: SkillPersistence | None = None,
+    public_store: SkillPersistence | None = None,
+) -> tuple[
+    dict[str, list[str]],
+    dict[str, dict[str, Any]],
+]:
+    """发现技能并分配给对应 Agent。"""
+
+    # 复用服务启动时恢复的公共技能目录。
+    catalog = await discover_skills(
+        registry,
+        username,
+        registry.public_skills,
+    )
+    # 从 Redis 刷新公共技能的最新状态。
+    if public_store is not None:
+
+        restored_public = await public_store.restore_from_store(
+            catalog,
+        )
+
+        catalog.update(restored_public)
+
+    # 同步并恢复当前用户的个人技能。
+    if personal_store is not None:
+
+        await personal_store.sync_all(catalog)
+
+        restored = await personal_store.restore_from_store(
+            catalog,
+        )
+
+        catalog.update(restored)
+
+    agent_roles = {
+        definition.name: definition.description
+        for definition in registry.list_all()
+    }
+
+    assignments: dict[str, list[str]] = {}
+
+    for name, skill in catalog.items():
+
+        # 固定技能由 Agent 配置指定。
+        if skill["scope"] == "main":
+            continue
+        # 已归档技能不参与默认动态路由。
+        if skill.get("archived_from"):
+            continue
 
         matched = await route_skill_cached(
             name,
-            description,
-            tags,
+            skill["description"],
+            skill["tags"],
             agent_roles,
         )
-        for agent_name in matched:
-            assignments.setdefault(agent_name, {})[name] = body.strip()
 
-    return assignments,catalog
+        for agent_name in matched:
+            assignments.setdefault(
+                agent_name,
+                [],
+            ).append(name)
+
+    return assignments, catalog

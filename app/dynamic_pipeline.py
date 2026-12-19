@@ -29,6 +29,7 @@ from pathlib import Path
 from app.backends.local import LocalFSBackend
 from app.backends.composite import CompositeBackend
 from datetime import datetime, timezone
+from app.skill_persistence import SkillPersistence
 
 logger = logging.getLogger("app.dynamic_pipeline")
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -315,9 +316,27 @@ async def execute_agent_plan(
     for agent_name in registry.agent_types:
         comm_bus.register_agent(agent_name)
 
+    # 获取 Redis 客户端。
+    client = await task_persistence.get_redis_client()
+
+    # 公共技能持久化对象。
+    public_store = SkillPersistence(client)
+
+    # 当前用户的个人技能持久化对象。
+    personal_store = None
+
+    if username:
+        personal_store = SkillPersistence(
+            client,
+            username=username,
+        )
+
+    # 发现、恢复并分配技能。
     routed_skills, skill_catalog = await load_routed_skills(
         registry,
         username=username,
+        personal_store=personal_store,
+        public_store=public_store,
     )
 
     # 保存所有 Agent 的名称和角色描述。
@@ -326,20 +345,49 @@ async def execute_agent_plan(
         for definition in registry.list_all()
     }
 
-    # 记录当前已经完成路由的个人技能版本。
+    # 记录已经完成动态路由的有效技能版本。
     routed_versions = {
         name: skill.get("version")
         for name, skill in skill_catalog.items()
-        if skill.get("editable", False)
+        if skill["scope"] != "main"
+           and not skill.get("archived_from")
     }
+
+    async def persist_usage(
+            skill: dict[str, Any],
+    ) -> None:
+        """记录技能使用次数，并在命中归档技能时恢复。"""
+
+        # 根据技能归属选择存储空间。
+        store = (
+            personal_store
+            if skill["editable"]
+            else public_store
+        )
+
+        if store is not None:
+
+            # 记录本次使用。
+            await store.record_usage(skill)
+
+            # 已归档技能被成功读取后，恢复正常状态。
+            if skill.get("archived_from"):
+                await store.restore_skill(skill)
 
     async def refresh_skill_routes() -> None:
         """检测当前任务中新建或更新的技能，并刷新路由结果。"""
 
         for name, skill in skill_catalog.items():
 
-            # 固定技能和公共技能不参与运行时更新。
-            if not skill.get("editable", False):
+            # 固定技能由 Agent 配置管理。
+            if skill["scope"] == "main":
+                continue
+
+            # 归档技能不参与动态路由。
+            if skill.get("archived_from"):
+                # 清除之前记录的路由版本。
+                routed_versions.pop(name, None)
+
                 continue
 
             current_version = skill.get("version")
@@ -361,14 +409,16 @@ async def execute_agent_plan(
 
             # 清除该技能原来的分配结果。
             for assigned_skills in routed_skills.values():
-                assigned_skills.pop(name, None)
 
-            # 将最新的技能正文分配给匹配的 Agent。
+                if name in assigned_skills:
+                    assigned_skills.remove(name)
+
+            # 重新分配技能名称。
             for agent_name in matched_agents:
                 routed_skills.setdefault(
                     agent_name,
-                    {},
-                )[name] = skill["content"]
+                    [],
+                ).append(name)
 
             # 记录已经完成路由的新版本。
             routed_versions[name] = current_version
@@ -380,31 +430,32 @@ async def execute_agent_plan(
                 current_version,
                 matched_agents,
             )
+
     async def prepare_agent_skills(
-        definition: AgentDefinition,
+            definition: AgentDefinition,
     ) -> dict[str, str]:
-        """为即将执行的 Agent 准备最新技能。"""
+        """为即将执行的 Agent 按需加载技能。"""
 
         # 检查前面的 Agent 是否创建或更新了技能。
         await refresh_skill_routes()
 
-        # 获取动态分配的技能。
-        dynamic_skills = routed_skills.get(
+        # 获取动态分配的技能名称。
+        names = routed_skills.get(
             definition.name,
-            {},
+            [],
         )
 
-        # 获取 Agent 自身固定配置的技能。
-        fixed_skills = load_agent_skills(
-            definition.skills,
+        # 合并动态技能和固定技能，按需读取正文。
+        skills = await asyncio.to_thread(
+            load_agent_skills,
+            [*names, *definition.skills],
+            skill_catalog,
         )
-
-        # 合并两种来源的技能。
-        skills = {
-            **dynamic_skills,
-            **fixed_skills,
-        }
-
+        # 成功加载的技能逐个持久化使用记录。
+        for name in skills:
+            await persist_usage(
+                skill_catalog[name]
+            )
         logger.info(
             "[SkillRouter:%s] Agent=%s skills=%s",
             session_id,
@@ -435,9 +486,6 @@ async def execute_agent_plan(
     memory = None
 
     if username:
-
-        client = await task_persistence.get_redis_client()
-
         if client is not None:
             memory = HierarchicalMemory(
                 client=client,
@@ -878,6 +926,8 @@ async def execute_agent_plan(
                 tools=build_skill_tools(
                     skill_catalog,
                     username=username,
+                    personal_store=personal_store,
+                    on_skill_loaded=persist_usage,
                 ),
             )
 
@@ -1021,6 +1071,8 @@ async def execute_agent_plan(
                     tools=build_skill_tools(
                         skill_catalog,
                         username=username,
+                        personal_store=personal_store,
+                        on_skill_loaded=persist_usage,
                     ),
                 )
 
@@ -1101,6 +1153,8 @@ async def execute_agent_plan(
                     tools=build_skill_tools(
                         skill_catalog,
                         username=username,
+                        personal_store=personal_store,
+                        on_skill_loaded=persist_usage,
                     ),
                 )
 

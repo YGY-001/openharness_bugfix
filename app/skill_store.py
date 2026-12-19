@@ -23,6 +23,77 @@ def get_user_skill_dir(username: str) -> Path:
     ).hexdigest()
 
     return USER_SKILLS_DIR / user_id
+def compute_checksum(content: str) -> str:
+    """计算 Skill 文件的内容校验和。"""
+
+    return hashlib.sha256(
+        content.encode("utf-8")
+    ).hexdigest()[:16]
+def split_skill(content: str) -> tuple[str, str]:
+    """分离 Skill 的 YAML 元数据和 Markdown 正文。"""
+
+    # 兼容没有 Frontmatter 的固定技能。
+    if not content.startswith("---\n"):
+        return "", content.strip()
+
+    header, sep, body = content[4:].partition("\n---\n")
+
+    if not sep:
+        raise ValueError("Invalid skill frontmatter.")
+
+    return header, body.strip()
+def read_skill_metadata(
+    path: Path,
+    scope: str,
+) -> dict[str, Any]:
+    """读取技能文件，只返回元数据。"""
+
+    if path.is_symlink():
+        raise ValueError("Unexpected skill link.")
+
+    content = path.read_text(encoding="utf-8")
+
+    header, body = split_skill(content)
+
+    if not body:
+        raise ValueError("Empty skill body.")
+
+    name = path.stem
+
+    # 兼容目前没有 Frontmatter 的固定技能。
+    if not header and scope == "main":
+        meta = {
+            "name": name,
+            "description": name.replace("-", " "),
+        }
+
+    else:
+        meta = yaml.safe_load(header)
+
+    # 校验技能名称。
+    if not isinstance(meta, dict) or meta.get("name") != name:
+        raise ValueError("Invalid skill name.")
+
+    description = meta.get("description", "")
+    tags = meta.get("tags", [])
+
+    if not isinstance(description, str) or not isinstance(tags, list):
+        raise ValueError("Invalid skill metadata.")
+
+    return {
+        "name": name,
+        "description": description,
+        "tags": [
+            tag for tag in tags
+            if isinstance(tag, str)
+        ],
+        "scope": scope,
+        "version": meta.get("version"),
+        "created_at": meta.get("created_at"),
+        "updated_at": meta.get("updated_at"),
+        "path": str(path),
+        "checksum": compute_checksum(content),
+    }
 
 def save_new_skill(
     username: str,
@@ -48,6 +119,8 @@ def save_new_skill(
 
     if not isinstance(body, str) or not body.strip():
         raise ValueError("Skill body cannot be empty.")
+    # 统一正文换行符，保证写入和读取时的 Checksum 一致。
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
 
     if tags is None:
         tags = []
@@ -95,7 +168,8 @@ def save_new_skill(
 
     return {
         **metadata,
-        "content": body.strip(),
+        "path": str(path),
+        "checksum": compute_checksum(content),
     }
 
 def save_skill_update(
@@ -154,7 +228,12 @@ def save_skill_update(
     if not isinstance(version, str) or version != expected_version:
         raise ValueError("Skill version has changed.")
 
-    addition = addition.strip()
+    addition = (
+        addition
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .strip()
+    )
 
     # 防止重复追加相同内容。
     if addition in body:
@@ -211,5 +290,6 @@ def save_skill_update(
 
     return {
         **metadata,
-        "content": new_body,
+        "path": str(path),
+        "checksum": compute_checksum(new_content),
     }
