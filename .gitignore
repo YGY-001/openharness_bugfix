@@ -24,3 +24,5 @@ frontend/npm-debug.log*
 # Local learning notes
 /LEARNING_ROADMAP.md
 /M12_3_GUIDE.md
+# Defects4J dataset
+/data/defects4j/
