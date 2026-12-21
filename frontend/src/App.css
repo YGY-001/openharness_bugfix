@@ -947,3 +947,36 @@
   overflow-wrap: anywhere;
   color: #cbd5e1;
 }
+/* 系统运行统计 */
+
+.runtime-stats {
+  color: #cbd5e1;
+  overflow-wrap: anywhere;
+}
+
+.runtime-stats header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.runtime-stats h2 {
+  margin: 0;
+  color: #f8fafc;
+}
+
+.runtime-stats button {
+  background: #1e3a5f;
+  color: #e0f2fe;
+  border: 1px solid #3b82f6;
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+.runtime-stats button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

@@ -6,7 +6,7 @@ import TaskHistory from "../components/TaskHistory"
 import StatsCards from "../components/StatsCards"
 import { useNavigate } from "react-router-dom"
 import TrajectoryStatsPanel from "../components/TrajectoryStatsPanel"
-
+import RuntimeStats from "../components/RuntimeStats"
 export default function Dashboard({ username, onLogout }) {
     const navigate = useNavigate()
 
@@ -21,7 +21,6 @@ export default function Dashboard({ username, onLogout }) {
   const [error, setError] = useState("")
   const [refreshKey, setRefreshKey] = useState(0)
   const [submitting, setSubmitting] = useState(false)
-  const [submitMessage, setSubmitMessage] = useState("")
   const [submitError, setSubmitError] = useState("")
   const [healthStatus, setHealthStatus] = useState("checking")
   const [mode, setMode] = useState("analyze")
@@ -34,8 +33,14 @@ export default function Dashboard({ username, onLogout }) {
           const data = await getHealth()
 
           if (active) {
-            setHealthStatus(data.status === "ok" ? "online" : "offline")
-          }
+              const states = {
+                ok: "online",
+                healthy: "online",
+                degraded: "degraded",
+              }
+
+              setHealthStatus(states[data.status] ?? "unknown")
+            }
         } catch {
           if (active) {
             setHealthStatus("offline")
@@ -49,25 +54,28 @@ export default function Dashboard({ username, onLogout }) {
         active = false
       }
   }, [])
-  async function handleSubmitBug(bug) {
+    async function handleSubmitBug(bug) {
     setSubmitting(true)
     setSubmitError("")
-    setSubmitMessage("")
 
     try {
+      // 1. 向后端提交任务
       const result = await submitBug(bug)
-      setSubmitMessage(
-        `任务已提交：${result.task_id}`,
-      )
-      setRefreshKey((value) => value + 1)
+
+      // 2. 自动进入任务详情页
+      openTask(result.task_id)
+
       return true
     } catch (err) {
+      // 3. 提交失败时留在当前页面
       setSubmitError(err.message)
+
       return false
     } finally {
+      // 4. 恢复提交状态
       setSubmitting(false)
     }
-}
+  }
   useEffect(() => {
   let active = true
 
@@ -83,11 +91,12 @@ export default function Dashboard({ username, onLogout }) {
 
           if (!active) return
 
-          setStats(statsData.tasks)
+          setStats(statsData)
           setTasks(taskData.tasks)
         } catch (err) {
           if (active) {
-            setError(err.message)
+              setStats(null)
+                setError(err.message)
           }
         } finally {
           if (active) {
@@ -120,9 +129,14 @@ export default function Dashboard({ username, onLogout }) {
       </header>
 
         <StatsCards
-          stats={stats}
+          stats={stats?.tasks}
           loading={loading}
           healthStatus={healthStatus}
+        />
+        <RuntimeStats
+          stats={stats}
+          loading={loading}
+          onRefresh={() => setRefreshKey(value => value + 1)}
         />
       <section className="task-panel">
         <h2>提交 Bug</h2>
@@ -134,9 +148,6 @@ export default function Dashboard({ username, onLogout }) {
           onModeChange={setMode}
         />
 
-        {submitMessage && (
-          <p className="form-message success">{submitMessage}</p>
-        )}
 
         {submitError && (
           <p className="form-message error">{submitError}</p>

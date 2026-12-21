@@ -1,34 +1,36 @@
 export default function StatsCards({ stats, loading, healthStatus }) {
   const healthLabels = {
-    checking: "检查中",
-    online: "在线",
-    offline: "离线",
-  }
+      checking: "检查中",
+      online: "在线",
+      degraded: "部分功能受限",
+      offline: "离线",
+      unknown: "未知",
+    }
 
-  const cards = [
+    const cards = [
     {
       label: "总任务数",
-      value: loading ? "…" : (stats?.total ?? 0),
+      value: loading ? "…" : (stats?.total ?? "—"),
     },
     {
       label: "待处理",
-      value: loading ? "…" : (stats?.pending ?? 0),
+      value: loading ? "…" : (stats?.pending ?? "—"),
     },
     {
       label: "执行中",
-      value: loading ? "…" : (stats?.running ?? 0),
+      value: loading ? "…" : (stats?.running ?? "—"),
     },
     {
       label: "已完成",
-      value: loading ? "…" : (stats?.completed ?? 0),
+      value: loading ? "…" : (stats?.completed ?? "—"),
     },
     {
       label: "失败",
-      value: loading ? "…" : (stats?.failed ?? 0),
+      value: loading ? "…" : (stats?.failed ?? "—"),
     },
     {
       label: "未发现问题",
-      value: loading ? "…" : (stats?.no_bugs_found ?? 0),
+      value: loading ? "…" : (stats?.no_bugs_found ?? "—"),
     },
     {
       label: "API 状态",

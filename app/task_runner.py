@@ -414,11 +414,10 @@ async def _run_bugfix_task_body(task_store: TaskStore, task_id: str, resume_stat
             test_passed = dynamic_result.get("test_passed")
 
             no_confirmed_bugs = (
-                analysis_output.get("status") == "skipped"
-                or (
-                    analysis_output.get("status") == "success"
-                    and not analysis_output.get("confirmed_bugs", [])
-                )
+                    analysis_result is not None
+                    and analysis_result.get("success") is True
+                    and isinstance(analysis_output, dict)
+                    and analysis_output.get("confirmed_bugs") == []
             )
 
             has_step_failure = bool(failed_steps) or (

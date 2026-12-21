@@ -125,9 +125,26 @@ class TaskCounts(BaseModel):
     failed: int = 0
     no_bugs_found: int = 0
 
+class AgentStats(BaseModel):
+    registered: int = Field(ge=0)
+    types: list[str]
+
+
+class HITLStats(BaseModel):
+    approval_log_count: int = Field(ge=0)
+    pending_approvals: int = Field(ge=0)
+
+class PlanStats(BaseModel):
+    total_plans: int = Field(ge=0)
+    pending_plans: int = Field(ge=0)
+    completed_plans: int = Field(ge=0)
+    storage_backend: Literal["redis", "file"]
+
 class TaskStatsResponse(BaseModel):
     tasks: TaskCounts
-
+    agents: AgentStats
+    hitl: HITLStats
+    persistence: PlanStats | None
 #单次Agent执行记录
 class TrajectoryAttempt(BaseModel):
     agent: str
@@ -203,3 +220,21 @@ class TrajectorySummary(TrajectoryStats):
     status_counts: dict[str, int]
 
     avg_attempt_seconds: float
+
+
+
+class HealthResponse(BaseModel):
+    status: Literal["healthy", "degraded"]
+
+    version: str
+
+    uptime_seconds: float = Field(ge=0)
+
+    redis: Literal[
+        "connected",
+        "memory_fallback",
+        "unavailable",
+    ]
+
+    stats: PlanStats | None = None
+    components: dict[str, str]

@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from datetime import datetime
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException, BackgroundTasks,Query,Depends
@@ -5,7 +7,7 @@ from app.schemas import (
     BugSubmitRequest, BugSubmitAccepted , ResumeRequest, BugTaskListResponse,
     UserRegisterRequest, UserRegisterResponse, UserLoginRequest, UserLoginResponse, SessionListResponse,
     TaskStatsResponse,BugTaskDetailResponse,HITLDataRequest,HITLApproveRequest,
-    TrajectoryResponse,TrajectorySummary,
+    TrajectoryResponse,TrajectorySummary,HealthResponse,
 )
 from contextlib import asynccontextmanager
 from app.delegation.agent_registry import get_agent_registry
@@ -29,6 +31,10 @@ from app.memory_writer import memory_writer
 from app.skill_persistence import SkillPersistence
 from redis.exceptions import RedisError
 from app.skill_dream_trigger import maybe_run_dream
+from time import monotonic
+from pathlib import Path
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -82,13 +88,87 @@ app = FastAPI(
     title="Bugfix Agent",
     lifespan=lifespan,
 )
+# 获取项目根目录
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+# 获取前端构建目录
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+
+# 获取静态资源目录
+ASSETS_DIR = FRONTEND_DIST / "assets"
+if ASSETS_DIR.is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=ASSETS_DIR),
+        name="assets",
+    )
+
+started_at = monotonic()
 
 task_store = TaskStore()
 user_store = UserStore()
+async def _read_plan_stats():
+    """读取计划统计，读取失败时允许接口降级返回。"""
 
-@app.get("/api/health")
+    try:
+        return await task_persistence.get_stats()
+
+    except (
+        RedisError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+    ):
+        logging.exception("Plan statistics unavailable")
+        return None
+
+@app.get("/api/health", response_model=HealthResponse)
 async def health():
-    return {"status": "ok"}
+    storage = await asyncio.to_thread(
+        task_store.redis_status
+    )
+
+    stats = await _read_plan_stats()
+
+    count = get_agent_registry().count
+
+    components = {
+        "agent_registry": (
+            f"active ({count} agents)"
+            if count
+            else "empty"
+        ),
+
+        "hitl_manager": (
+            "active"
+            if hitl_manager is not None
+            else "unavailable"
+        ),
+
+        "task_persistence": (
+            stats["storage_backend"]
+            if stats
+            else "unavailable"
+        ),
+    }
+    healthy = (
+            count > 0
+            and hitl_manager is not None
+            and storage == "connected"
+            and stats is not None
+            and stats["storage_backend"] == "redis"
+    )
+
+    return HealthResponse(
+        status="healthy" if healthy else "degraded",
+        version=app.version,
+        uptime_seconds=monotonic() - started_at,
+        redis=storage,
+        stats=stats,
+        components=components,
+    )
 @app.post(
     "/api/register",
     response_model=UserRegisterResponse,
@@ -557,11 +637,45 @@ async def list_sessions(
     }
 
 @app.get("/api/stats", response_model=TaskStatsResponse)
-def get_task_stats(
+async def get_task_stats(
     username: str = Depends(get_current_user),
 ):
+    # 1. 当前用户的任务统计
+    tasks = await asyncio.to_thread(
+        task_store.get_task_stats,
+        username,
+    )
+
+    # 2. 获取已注册的 Agent 类型
+    types = sorted(
+        get_agent_registry().agent_types
+    )
+
+    # 3. 获取计划持久化统计
+    persistence = await _read_plan_stats()
+
+    # 4. 获取人工审批统计
+    summary = hitl_manager.get_hitl_summary()
+
+    # 5. 组装返回结果
     return {
-        "tasks": task_store.get_task_stats(username),
+        "tasks": tasks,
+
+        "persistence": persistence,
+
+        "agents": {
+            "registered": len(types),
+            "types": types,
+        },
+
+        "hitl": {
+            "approval_log_count": summary[
+                "total_approvals_logged"
+            ],
+            "pending_approvals": summary[
+                "pending_approvals"
+            ],
+        },
     }
 
 @app.get(
@@ -666,3 +780,39 @@ async def trigger_dream(
             status_code=503,
             detail="Skill storage unavailable",
         ) from exc
+
+@app.get("/", include_in_schema=False)
+async def root():
+    index = FRONTEND_DIST / "index.html"
+
+    if index.is_file():
+        return FileResponse(index)
+
+    return {
+        "name": app.title,
+        "version": app.version,
+        "docs": "/docs",
+        "health": "/api/health",
+    }
+@app.get("/vite.svg", include_in_schema=False)
+async def site_icon():
+    icon = FRONTEND_DIST / "vite.svg"
+
+    if icon.is_file():
+        return FileResponse(icon)
+
+    raise HTTPException(
+        status_code=404,
+        detail="Not found",
+    )
+@app.get("/task/{task_id}", include_in_schema=False)
+async def task_page(task_id: str):
+    index = FRONTEND_DIST / "index.html"
+
+    if not index.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Not found",
+        )
+
+    return FileResponse(index)

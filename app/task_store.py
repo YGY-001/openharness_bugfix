@@ -2,7 +2,7 @@ import json
 import logging
 import os
 from typing import Any
-
+from redis.exceptions import RedisError
 logger = logging.getLogger(__name__)
 
 
@@ -33,7 +33,19 @@ class TaskStore:
                 "Redis unavailable; using in-memory task store: %s",
                 exc,
             )
+    def redis_status(self) -> str:
+        if self._redis is None:
+            return "memory_fallback"
 
+        try:
+            return (
+                "connected"
+                if self._redis.ping()
+                else "unavailable"
+            )
+
+        except RedisError:
+            return "unavailable"
     @staticmethod
     def _key(task_id: str) -> str:
         return f"bugfix:task:{task_id}"

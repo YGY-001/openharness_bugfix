@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
-
+import asyncio
 logger = logging.getLogger(__name__)
 from dataclasses import dataclass, field
 from enum import Enum
@@ -518,3 +518,55 @@ class TaskPersistence:
         )
 
         return plan
+    def _file_plan_flags(self) -> dict[str, bool]:
+        flags = {}
+
+        for path in self._storage_dir.glob("plan_*.json"):
+            data = json.loads(
+                path.read_text(encoding="utf-8")
+            )
+
+            plan = TaskPlan.from_dict(data)
+
+            flags[plan.plan_id] = plan.is_completed
+
+        return flags
+    async def get_stats(self) -> dict[str, Any]:
+        client = await self._get_redis()
+
+        if client is None:
+            backend = "file"
+
+            flags = await asyncio.to_thread(
+                self._file_plan_flags
+            )
+
+        else:
+            backend = "redis"
+
+            flags = {}
+
+            async for key in client.scan_iter(
+                match=self._plan_key("*")
+            ):
+                raw = await client.get(key)
+
+                if raw is None:
+                    continue
+
+                plan = TaskPlan.from_dict(
+                    json.loads(raw)
+                )
+
+                flags[plan.plan_id] = plan.is_completed
+
+        total = len(flags)
+
+        completed = sum(flags.values())
+
+        return {
+            "total_plans": total,
+            "pending_plans": total - completed,
+            "completed_plans": completed,
+            "storage_backend": backend,
+        }
